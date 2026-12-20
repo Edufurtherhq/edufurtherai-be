@@ -104,6 +104,10 @@ deploy (`src/app/infra/prompts.py`). The code copy (`SYSTEM_PROMPTS`,
   Idempotency-Key in progress.
 - **Starting out:** with `PYTHONPATH=src`, `uv run python evaluations/push_prompts.py`
   (dry run, then `--apply`) copies the code prompts into Langfuse as each task's first version.
+- **Testing a new version:** `evaluations/experiment.py` compares a candidate label with
+  `production` on the task's synthetic test set and says whether to promote it
+  (evaluations README, "Prompt experiments"). Its spend is capped as its own caller,
+  `router_evals`.
 - **Refreshing the code copy:** when a Langfuse version wins its tests, copy its
   text and version into `SYSTEM_PROMPTS` and `PROMPT_VERSIONS` in a PR and
   update `tests/test_prompt_pins.py`, which fails whenever a prompt's text and
