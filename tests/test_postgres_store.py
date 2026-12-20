@@ -66,7 +66,8 @@ async def _exercise_store() -> None:
             "output_tokens": 5,
             "estimated_cost_usd": 0.001,
             "attempts": 1,
-        }
+        },
+        datetime.now(UTC),
     )
     async with sessions() as session:
         usage = await session.scalar(select(AIUsage).where(AIUsage.request_id == request_id))
@@ -78,8 +79,8 @@ async def _exercise_store() -> None:
         )
     assert usage is not None and usage.estimated_cost_usd == 0.001
     assert budget is not None and budget.spent_usd == 0.001
-    assert not await store.budget_exhausted("scholarship_finder", "scholarship_extraction", 0.002)
-    assert await store.budget_exhausted("scholarship_finder", "scholarship_extraction", 0.001)
+    spent = await store.spend("scholarship_finder", "scholarship_extraction", datetime.now(UTC))
+    assert spent.task_day == spent.product_month == spent.router_month == 0.001
 
     response = {
         "request_id": request_id,

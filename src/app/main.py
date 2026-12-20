@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import uuid4
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.api.errors import problem
 from app.api.schemas import ExecuteRequest, ExecuteResponse
 from app.core.config import settings
+from app.core.errors import exception_summary
 from app.domain.ai_router import (
     POLICIES,
     PROMPT_VERSIONS,
@@ -21,10 +23,11 @@ from app.domain.ai_router import (
     source_data_bytes,
     validate_candidate,
 )
+from app.domain.budget import blocked_by, caps_for, charge, crossings, missing_guardrails
 from app.infra.database import create_database
 from app.infra.log import configure_logging
 from app.infra.observability import LangfuseTracer
-from app.infra.providers import LiteLLMProvider
+from app.infra.providers import LiteLLMProvider, request_bytes
 from app.infra.store import MemoryStore, PostgresStore, RequestIdConflict
 
 app = FastAPI(title="Edufurther AI Router", version="0.1.0")
@@ -32,6 +35,12 @@ bearer_scheme = HTTPBearer(auto_error=False)
 engine: AsyncEngine | None
 store: MemoryStore | PostgresStore
 configure_logging(settings)
+logger = logging.getLogger(__name__)
+if settings.environment == "production" and (missing := missing_guardrails(settings)):
+    # Every spend guardrail is explicit in production: a default is never
+    # relied on. Names only; the values are not secret, but they are not
+    # needed to fix this either.
+    raise RuntimeError("production needs explicit spend guardrails: " + ", ".join(missing))
 if settings.database_url.get_secret_value():
     engine, sessions = create_database(settings.database_url.get_secret_value())
     store = PostgresStore(sessions)
@@ -247,12 +256,103 @@ async def execute(
         policy_version=settings.model_policy_version,
     )
     response: dict[str, Any]
-    if await store.budget_exhausted(
-        body.product_id, body.task.value, settings.budget_for(body.product_id, body.task.value)
-    ):
+    caps = caps_for(settings, body.product_id, body.task.value)
+
+    # Set when spend could not be read or recorded. The router then fails
+    # closed: no further model call, and the request still settles with a
+    # terminal status, so its Idempotency-Key is never left in progress.
+    spend_unknown = False
+
+    async def over_budget() -> TerminalStatus | None:
+        """Why the next call must not run, or None if it may."""
+        if spend_unknown:
+            return TerminalStatus.PROVIDER_UNAVAILABLE
+        try:
+            spend = await store.spend(body.product_id, body.task.value, datetime.now(UTC))
+        except Exception as exc:
+            logger.error(
+                "spend could not be read, failing closed product=%s task=%s error=%s",
+                body.product_id,
+                body.task.value,
+                exception_summary(exc),
+            )
+            return TerminalStatus.PROVIDER_UNAVAILABLE
+        scope = blocked_by(spend, caps)
+        if scope:
+            logger.info(
+                "budget blocked call scope=%s product=%s task=%s",
+                scope,
+                body.product_id,
+                body.task.value,
+            )
+            return TerminalStatus.BUDGET_EXHAUSTED
+        return None
+
+    async def account(billed: CompletionResult, model: str, attempt: int) -> None:
+        """Count one billed call against the caps and log any threshold it
+        crossed. Called for usable and unusable replies alike. A store
+        failure stops further calls instead of escaping the request."""
+        nonlocal spend_unknown
+        try:
+            await _account(billed, model, attempt)
+        except Exception as exc:
+            spend_unknown = True
+            logger.error(
+                "spend could not be recorded, failing closed product=%s task=%s error=%s",
+                body.product_id,
+                body.task.value,
+                exception_summary(exc),
+            )
+
+    async def _account(billed: CompletionResult, model: str, attempt: int) -> None:
+        cost, estimated = charge(
+            billed.estimated_cost_usd,
+            billed.input_tokens,
+            billed.output_tokens,
+            # Bytes sent are at least the input token count.
+            input_ceiling=request_bytes(body.task, body.source_data),
+            output_ceiling=policy.max_output_tokens,
+        )
+        if estimated:
+            logger.warning(
+                "call had no price, charged at the highest rate model=%s task=%s charged_usd=%.6f",
+                model,
+                body.task.value,
+                cost,
+            )
+        recorded_at = datetime.now(UTC)
+        await store.record_usage(
+            {
+                "request_id": request_id,
+                "product_id": body.product_id,
+                "task": body.task.value,
+                "provider": model.split("/", 1)[0],
+                "model": model,
+                "input_tokens": billed.input_tokens,
+                "output_tokens": billed.output_tokens,
+                "estimated_cost_usd": cost,
+                "attempts": attempt,
+                "budget_usd": caps.task_day,
+            },
+            recorded_at,
+        )
+        spent = await store.spend(body.product_id, body.task.value, recorded_at)
+        for crossing in crossings(spent, cost, caps):
+            logger.warning(
+                "budget threshold crossed scope=%s product=%s task=%s "
+                "threshold=%d%% spent_usd=%.4f cap_usd=%.2f",
+                crossing.scope,
+                body.product_id,
+                body.task.value,
+                round(crossing.threshold * 100),
+                crossing.spent,
+                crossing.cap,
+            )
+
+    if stop := await over_budget():
         response = {
             "request_id": request_id,
-            "status": TerminalStatus.BUDGET_EXHAUSTED,
+            "status": stop,
             "output": None,
             "model_policy_version": settings.model_policy_version,
             "trace_reference": trace.reference,
@@ -266,6 +366,10 @@ async def execute(
         for attempt, model in enumerate(ordered_models(body.task.value), start=1):
             if not model:
                 continue
+            # Checked again before a fallback: the attempt before it spent.
+            if attempt > 1 and (stop := await over_budget()):
+                status = stop
+                break
             generation = trace.start_generation(model, attempt)
             try:
                 result = await provider.complete(
@@ -276,20 +380,7 @@ async def execute(
                 )
                 if isinstance(result, CompletionResult):
                     output = result.output
-                    await store.record_usage(
-                        {
-                            "request_id": request_id,
-                            "product_id": body.product_id,
-                            "task": body.task.value,
-                            "provider": model.split("/", 1)[0],
-                            "model": model,
-                            "input_tokens": result.input_tokens,
-                            "output_tokens": result.output_tokens,
-                            "estimated_cost_usd": result.estimated_cost_usd or 0,
-                            "attempts": attempt,
-                            "budget_usd": settings.budget_for(body.product_id, body.task.value),
-                        }
-                    )
+                    await account(result, model, attempt)
                 else:
                     output = result
                 usage: dict[str, Any] = (
@@ -310,6 +401,8 @@ async def execute(
                 status = TerminalStatus.REVIEW
                 generation.finish(status="review", **usage)
             except ProviderError as exc:
+                if exc.billed is not None:
+                    await account(exc.billed, model, attempt)
                 status = TerminalStatus.PROVIDER_UNAVAILABLE
                 generation.finish(status="error", error_category=exc.category)
         response = {

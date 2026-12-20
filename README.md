@@ -79,6 +79,34 @@ which can echo the request. The same rules
 as the core backend's logs. `LOG_LEVEL` sets the level (default `INFO`).
 Secrets in settings are `SecretStr`, so a settings dump never shows them.
 
+## Spend caps
+
+Every call is checked against three caps before each attempt, fallbacks
+included; the first one reached returns `budget_exhausted` with no model call:
+
+| Cap | Setting | Period |
+|---|---|---|
+| Product and task, daily | `PRODUCT_TASK_BUDGETS` (`"product:task": usd`), else `DAILY_BUDGET_USD` | UTC day |
+| Product, monthly | `PRODUCT_MONTHLY_BUDGETS` (`"product": usd`) | UTC month |
+| Router-wide, monthly | `ROUTER_MONTHLY_BUDGET_USD` | UTC month |
+
+The rule lives once, in `src/app/domain/budget.py`; both stores only report
+spend, and `tests/test_budget_stores.py` pins them to the same figures.
+
+- **Alerts:** the call that carries spend past 50% or 80% of any cap logs one
+  warning, `budget threshold crossed scope=... threshold=...`, with the product,
+  task, spend and cap (never the payload).
+- **No price:** a call LiteLLM cannot price is charged at the most expensive
+  rate in use (`UNPRICED_*_USD_PER_MTOK`, Sonnet 5.5) and logs a warning, so
+  budgets over-count rather than miss spend.
+- **Production:** the service refuses to start unless the router cap, a monthly
+  cap for every product in `SERVICE_CALLERS`, and a daily cap and a rate limit
+  for every task those products may call are all set explicitly.
+- **Changing a cap** is a Railway variable change, not a code change: edit the
+  variable, then deploy the staged change.
+- Concurrent calls can overshoot a cap by the calls already in flight, each
+  bounded by its task's `max_output_tokens`.
+
 When `DATABASE_URL` is unset, development tests use the in-process store. That mode is not
 appropriate for multiple workers or production because its idempotency, replay and budget state
 is not shared.

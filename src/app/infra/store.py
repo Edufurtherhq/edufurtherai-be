@@ -1,7 +1,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import delete, func, select, text
@@ -10,6 +10,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.domain.budget import Spend, periods
 from app.infra.models import AIBudgetPeriod, AIIdempotencyKey, AIRequest, AIUsage
 
 
@@ -58,17 +59,26 @@ class MemoryStore:
         self.replayed_jtis[identity] = expires_at
         return True
 
-    async def record_usage(self, usage: dict[str, Any]) -> None:
-        self.usage.append(usage)
+    async def record_usage(self, usage: dict[str, Any], now: datetime) -> None:
+        self.usage.append({**usage, "recorded_at": now})
         self.spent_usd += float(usage.get("estimated_cost_usd") or 0)
 
-    async def budget_exhausted(self, product: str, task: str, limit: float) -> bool:
-        spent = sum(
-            float(item.get("estimated_cost_usd") or 0)
-            for item in self.usage
-            if item.get("product_id") == product and item.get("task") == task
-        )
-        return spent >= limit
+    async def spend(self, product: str, task: str, now: datetime) -> Spend:
+        """Spend in the periods `now` falls in. The rule that turns it into
+        a decision is `domain.budget`, shared with PostgresStore."""
+        day, month = periods(now)
+        task_day = product_month = router_month = 0.0
+        for item in self.usage:
+            item_day, item_month = periods(item["recorded_at"])
+            if item_month != month:
+                continue
+            cost = float(item.get("estimated_cost_usd") or 0)
+            router_month += cost
+            if item.get("product_id") == product:
+                product_month += cost
+                if item.get("task") == task and item_day == day:
+                    task_day += cost
+        return Spend(task_day, product_month, router_month)
 
     async def allow_rate_limit(self, product: str, task: str, limit: int) -> bool:
         if limit <= 0:
@@ -198,7 +208,7 @@ class PostgresStore:
                 )
                 return cast(CursorResult[Any], result).rowcount == 1
 
-    async def record_usage(self, usage: dict[str, Any]) -> None:
+    async def record_usage(self, usage: dict[str, Any], now: datetime) -> None:
         async with self.sessions() as session:
             async with session.begin():
                 budget = float(usage.get("budget_usd", 0))
@@ -207,7 +217,7 @@ class PostgresStore:
                     AIUsage(**{key: value for key, value in usage.items() if key != "budget_usd"})
                 )
                 await session.flush()
-                period = date.today()
+                period, _ = periods(now)
                 await session.execute(
                     insert(AIBudgetPeriod)
                     .values(
@@ -226,16 +236,35 @@ class PostgresStore:
                     )
                 )
 
-    async def budget_exhausted(self, product: str, task: str, limit: float) -> bool:
+    async def spend(self, product: str, task: str, now: datetime) -> Spend:
+        """Spend in the periods `now` falls in, from the daily rows, in one
+        query. The rule that turns it into a decision is `domain.budget`,
+        shared with MemoryStore."""
+        day, month = periods(now)
+        next_month = (month + timedelta(days=32)).replace(day=1)
+        spent = AIBudgetPeriod.spent_usd
+        in_product = AIBudgetPeriod.product_id == product
         async with self.sessions() as session:
-            spent = await session.scalar(
-                select(AIBudgetPeriod.spent_usd).where(
-                    AIBudgetPeriod.product_id == product,
-                    AIBudgetPeriod.task == task,
-                    AIBudgetPeriod.period_start == date.today(),
+            row = (
+                await session.execute(
+                    select(
+                        func.coalesce(
+                            func.sum(spent).filter(
+                                in_product,
+                                AIBudgetPeriod.task == task,
+                                AIBudgetPeriod.period_start == day,
+                            ),
+                            0,
+                        ),
+                        func.coalesce(func.sum(spent).filter(in_product), 0),
+                        func.coalesce(func.sum(spent), 0),
+                    ).where(
+                        AIBudgetPeriod.period_start >= month,
+                        AIBudgetPeriod.period_start < next_month,
+                    )
                 )
-            )
-            return float(spent or 0) >= limit
+            ).one()
+        return Spend(float(row[0]), float(row[1]), float(row[2]))
 
     async def allow_rate_limit(self, product: str, task: str, limit: int) -> bool:
         if limit <= 0:

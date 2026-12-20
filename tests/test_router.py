@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -5,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import ServiceCaller, TaskRoutingPolicy
-from app.domain.ai_router import CompletionResult, ProviderError
+from app.domain.ai_router import CompletionResult, ProviderError, Task
 from app.infra.observability import LangfuseTracer
 from app.main import app, provider, settings, store
 
@@ -653,3 +654,229 @@ def test_the_response_names_the_model_that_actually_answered(monkeypatch):
     assert body["status"] == "completed"
     # The fallback answered, so that is what must be reported.
     assert body["model"] == "anthropic/secondary"
+
+
+def _priced(calls, cost=0.004, output=None):
+    async def complete(*, task, source_data, model, max_tokens):
+        calls.append((task.value, model))
+        return CompletionResult(
+            output=output if output is not None else {"candidate": {}, "evidence": []},
+            input_tokens=10,
+            output_tokens=5,
+            estimated_cost_usd=cost,
+        )
+
+    return complete
+
+
+def _agent_request(key):
+    return request(key) | {
+        "product_id": "edufurther_agent",
+        "task": "classify_source_page",
+        "feature_id": "classify",
+    }
+
+
+def _post(client, body):
+    return client.post(
+        "/api/v1/internal/ai/execute",
+        json=body,
+        headers={"Idempotency-Key": body["idempotency_key"]},
+    )
+
+
+@pytest.fixture
+def one_model(monkeypatch):
+    store.usage.clear()
+    monkeypatch.setattr(settings, "routing_policy", {})
+    monkeypatch.setattr(settings, "task_models", {})
+    monkeypatch.setattr(settings, "primary_model", "openai/budget-test")
+    monkeypatch.setattr(settings, "fallback_model", "")
+    monkeypatch.setattr(settings, "product_task_budgets", {})
+    monkeypatch.setattr(settings, "daily_budget_usd", 100.0)
+    yield
+    store.usage.clear()
+
+
+def test_product_monthly_cap_blocks_that_product_only(monkeypatch, one_model):
+    calls = []
+    monkeypatch.setattr(provider, "complete", _priced(calls, cost=1.0))
+    monkeypatch.setattr(settings, "product_monthly_budgets", {"scholarship_finder": 1.0})
+    monkeypatch.setattr(settings, "router_monthly_budget_usd", None)
+    client = TestClient(app)
+
+    first = _post(client, request("month-1")).json()
+    blocked = _post(client, request("month-2")).json()
+    # Caller isolation: one product's spent cap does not block another.
+    other = _post(client, _agent_request("month-3")).json()
+
+    assert first["status"] != "budget_exhausted"
+    assert blocked["status"] == "budget_exhausted"
+    assert blocked["model"] is None and blocked["output"] is None
+    assert other["status"] != "budget_exhausted"
+    assert calls == [
+        ("scholarship_extraction", "openai/budget-test"),
+        ("classify_source_page", "openai/budget-test"),
+    ]
+
+
+def test_router_monthly_cap_blocks_every_product(monkeypatch, one_model):
+    calls = []
+    monkeypatch.setattr(provider, "complete", _priced(calls, cost=2.0))
+    monkeypatch.setattr(settings, "product_monthly_budgets", {})
+    monkeypatch.setattr(settings, "router_monthly_budget_usd", 2.0)
+    client = TestClient(app)
+
+    first = _post(client, request("router-1")).json()
+    other = _post(client, _agent_request("router-2")).json()
+
+    assert first["status"] != "budget_exhausted"
+    assert other["status"] == "budget_exhausted"
+    assert calls == [("scholarship_extraction", "openai/budget-test")]
+
+
+def test_fallback_is_checked_against_the_spend_of_the_attempt_before(monkeypatch, one_model):
+    calls = []
+    # The first model's reply fails validation, so the loop would try the
+    # fallback; its cost has already used the day's cap.
+    monkeypatch.setattr(provider, "complete", _priced(calls, cost=1.0, output={"bad": True}))
+    monkeypatch.setattr(settings, "fallback_model", "anthropic/fallback")
+    monkeypatch.setattr(
+        settings, "product_task_budgets", {"scholarship_finder:scholarship_extraction": 1.0}
+    )
+    monkeypatch.setattr(settings, "router_monthly_budget_usd", None)
+
+    response = _post(TestClient(app), request("fallback-budget")).json()
+
+    assert response["status"] == "budget_exhausted"
+    assert calls == [("scholarship_extraction", "openai/budget-test")]
+
+
+def test_unpriced_call_is_charged_at_the_highest_rate(monkeypatch, one_model, caplog):
+    calls = []
+    monkeypatch.setattr(provider, "complete", _priced(calls, cost=None))
+
+    with caplog.at_level("WARNING", logger="app.main"):
+        _post(TestClient(app), request("unpriced"))
+
+    # 10 input and 5 output tokens at $2 and $10 per million.
+    assert store.usage[-1]["estimated_cost_usd"] == pytest.approx(70 / 1_000_000)
+    assert "call had no price" in caplog.text
+
+
+def test_threshold_crossing_is_logged_once(monkeypatch, one_model, caplog):
+    calls = []
+    monkeypatch.setattr(provider, "complete", _priced(calls, cost=0.3))
+    monkeypatch.setattr(settings, "product_monthly_budgets", {"scholarship_finder": 1.0})
+    monkeypatch.setattr(settings, "router_monthly_budget_usd", None)
+    client = TestClient(app)
+
+    with caplog.at_level("WARNING", logger="app.main"):
+        for index in range(3):  # 0.3, 0.6, 0.9 of a 1.0 cap
+            _post(client, request(f"threshold-{index}"))
+
+    lines = [r.getMessage() for r in caplog.records if "threshold crossed" in r.getMessage()]
+    assert [line.split("threshold=")[1].split()[0] for line in lines] == ["50%", "80%"]
+    assert all("scope=product_month product=scholarship_finder" in line for line in lines)
+    # The payload is never in an alert.
+    assert "deadline" not in caplog.text
+
+
+def test_a_billed_reply_that_fails_to_parse_still_counts(monkeypatch, one_model):
+    calls = []
+
+    async def complete(*, task, source_data, model, max_tokens):
+        calls.append(model)
+        error = ProviderError("provider_output_invalid")
+        error.billed = CompletionResult(
+            output=None, input_tokens=10, output_tokens=5, estimated_cost_usd=1.0
+        )
+        raise error
+
+    monkeypatch.setattr(provider, "complete", complete)
+    monkeypatch.setattr(settings, "fallback_model", "anthropic/fallback")
+    monkeypatch.setattr(
+        settings, "product_task_budgets", {"scholarship_finder:scholarship_extraction": 1.0}
+    )
+    monkeypatch.setattr(settings, "router_monthly_budget_usd", None)
+
+    response = _post(TestClient(app), request("billed-invalid")).json()
+
+    assert store.usage[-1]["estimated_cost_usd"] == 1.0
+    # The spend blocked the fallback.
+    assert response["status"] == "budget_exhausted"
+    assert calls == ["openai/budget-test"]
+
+
+def test_unpriced_estimate_with_no_counts_includes_the_system_prompt(monkeypatch, one_model):
+    from app.infra.providers import SYSTEM_PROMPTS
+
+    async def complete(*, task, source_data, model, max_tokens):
+        return CompletionResult(output={"candidate": {}, "evidence": []})
+
+    monkeypatch.setattr(provider, "complete", complete)
+    _post(TestClient(app), request("unpriced-ceiling"))
+
+    prompt = len(SYSTEM_PROMPTS[Task.SCHOLARSHIP_EXTRACTION].encode())
+    payload = len(json.dumps({"excerpt": "deadline"}).encode())
+    expected = ((prompt + payload) * 2.0 + 2_000 * 10.0) / 1_000_000
+    assert store.usage[-1]["estimated_cost_usd"] == pytest.approx(expected)
+
+
+def _store_down(*_args, **_kwargs):
+    raise ConnectionError("database went away")
+
+
+def test_unreadable_spend_fails_closed_and_settles_the_key(monkeypatch, one_model):
+    calls = []
+    monkeypatch.setattr(provider, "complete", _priced(calls))
+    monkeypatch.setattr(store, "spend", _store_down_async)
+    client = TestClient(app)
+
+    first = _post(client, request("spend-down"))
+    replay = _post(client, request("spend-down"))
+
+    assert first.status_code == 200
+    assert first.json()["status"] == "provider_unavailable"
+    assert first.json()["model"] is None
+    # Settled, not stuck in progress: the same key replays the outcome.
+    assert replay.status_code == 200 and replay.json() == first.json()
+    assert calls == []
+
+
+def test_unrecordable_spend_keeps_the_paid_answer_but_stops_fallbacks(monkeypatch, one_model):
+    calls = []
+    # The first reply fails validation, so the loop would try the fallback.
+    monkeypatch.setattr(provider, "complete", _priced(calls, output={"bad": True}))
+    monkeypatch.setattr(settings, "fallback_model", "anthropic/fallback")
+    monkeypatch.setattr(store, "record_usage", _store_down_async)
+
+    response = _post(TestClient(app), request("record-down"))
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "provider_unavailable"
+    assert calls == [("scholarship_extraction", "openai/budget-test")]
+
+
+def test_a_billed_unusable_reply_with_the_store_down_still_settles(monkeypatch, one_model):
+    calls = []
+
+    async def complete(*, task, source_data, model, max_tokens):
+        calls.append(model)
+        error = ProviderError("provider_output_invalid")
+        error.billed = CompletionResult(output=None, estimated_cost_usd=0.01)
+        raise error
+
+    monkeypatch.setattr(provider, "complete", complete)
+    monkeypatch.setattr(settings, "fallback_model", "anthropic/fallback")
+    monkeypatch.setattr(store, "record_usage", _store_down_async)
+
+    response = _post(TestClient(app), request("billed-store-down"))
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "provider_unavailable"
+    assert calls == ["openai/budget-test"]
+
+
+async def _store_down_async(*args, **kwargs):
+    _store_down(*args, **kwargs)
