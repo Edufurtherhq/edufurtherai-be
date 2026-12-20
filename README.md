@@ -69,6 +69,13 @@ uv run alembic upgrade head
 uv run fastapi dev
 ```
 
+Logs are JSON on stdout (structlog), and every line, traceback and library log
+is scrubbed first (`src/app/infra/log.py`): provider keys, the Langfuse secret,
+the database password and service JWTs are masked by shape and by their
+configured values, and a caller's `source_data` is never written. The same rules
+as the core backend's logs. `LOG_LEVEL` sets the level (default `INFO`).
+Secrets in settings are `SecretStr`, so a settings dump never shows them.
+
 When `DATABASE_URL` is unset, development tests use the in-process store. That mode is not
 appropriate for multiple workers or production because its idempotency, replay and budget state
 is not shared.

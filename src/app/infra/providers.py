@@ -192,11 +192,12 @@ def _parse_output(content: str | None, finish_reason: str | None, model: str, ta
                 return json.loads(cleaned[start : end + 1])
             except json.JSONDecodeError:
                 pass
+        # The length, never the text: a reply can quote the caller's payload.
         logger.warning(
-            "provider output was not JSON model=%s task=%s head=%r",
+            "provider output was not JSON model=%s task=%s length=%d",
             model,
             task.value,
-            cleaned[:120],
+            len(cleaned),
         )
         raise ProviderError("provider_output_invalid", retryable=False) from None
 
@@ -213,7 +214,8 @@ class LiteLLMProvider:
             from litellm import acompletion
 
             provider_name = model.split("/", 1)[0]
-            api_key = settings.provider_keys.get(provider_name)
+            secret = settings.provider_keys.get(provider_name)
+            api_key = secret.get_secret_value() if secret else ""
             result = await acompletion(
                 model=model,
                 messages=[

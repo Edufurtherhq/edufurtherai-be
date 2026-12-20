@@ -86,14 +86,15 @@ class LangfuseTracer:
         self.client = client
         if self.client is not None or not settings.langfuse_enabled:
             return
-        if not settings.langfuse_public_key or not settings.langfuse_secret_key:
+        secret_key = settings.langfuse_secret_key.get_secret_value()
+        if not settings.langfuse_public_key or not secret_key:
             return
         try:
             from langfuse import Langfuse
 
             self.client = Langfuse(
                 public_key=settings.langfuse_public_key,
-                secret_key=settings.langfuse_secret_key,
+                secret_key=secret_key,
                 host=settings.langfuse_host,
                 environment=settings.environment,
             )

@@ -9,13 +9,17 @@ from app.infra.models import Base
 config = context.config
 if config.config_file_name:
     fileConfig(config.config_file_name)
-config.set_main_option("sqlalchemy.url", settings.database_url.replace("+asyncpg", "+psycopg2"))
+database_url = settings.database_url.get_secret_value()
+# configparser treats % as interpolation, so a percent-encoded password needs %%.
+config.set_main_option(
+    "sqlalchemy.url", database_url.replace("+asyncpg", "+psycopg2").replace("%", "%%")
+)
 target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=settings.database_url, target_metadata=target_metadata, literal_binds=True
+        url=database_url, target_metadata=target_metadata, literal_binds=True
     )
     with context.begin_transaction():
         context.run_migrations()

@@ -22,6 +22,7 @@ from app.domain.ai_router import (
     validate_candidate,
 )
 from app.infra.database import create_database
+from app.infra.log import configure_logging
 from app.infra.observability import LangfuseTracer
 from app.infra.providers import LiteLLMProvider
 from app.infra.store import MemoryStore, PostgresStore, RequestIdConflict
@@ -30,8 +31,9 @@ app = FastAPI(title="Edufurther AI Router", version="0.1.0")
 bearer_scheme = HTTPBearer(auto_error=False)
 engine: AsyncEngine | None
 store: MemoryStore | PostgresStore
-if settings.database_url:
-    engine, sessions = create_database(settings.database_url)
+configure_logging(settings)
+if settings.database_url.get_secret_value():
+    engine, sessions = create_database(settings.database_url.get_secret_value())
     store = PostgresStore(sessions)
 else:
     engine = None
