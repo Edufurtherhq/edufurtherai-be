@@ -621,3 +621,47 @@ def test_compare_refuses_a_forgetful_store_unless_allowed(capped, monkeypatch, c
     args.allow_memory_store = False
     assert experiment.compare(PromptClient({}), args) == 1
     assert "Set DATABASE_URL" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("metas", "message"),
+    [
+        ([{"id": "a"}, {}], "needs a metadata.id"),
+        ([{"id": "a"}, {"id": ""}], "needs a metadata.id"),
+        ([{"id": "a"}, None], "needs a metadata.id"),
+        ([{"id": "a"}, {"id": 3}], "needs a metadata.id"),
+        ([{"id": "a"}, {"id": "a"}], "share a metadata.id"),
+    ],
+)
+def test_items_without_a_unique_id_are_refused_before_any_call(capped, metas, message):
+    items = [{**_item("x", "Ghana"), "metadata": meta} for meta in metas]
+    provider = Provider({})
+    with pytest.raises(SystemExit, match=message):
+        experiment.run_label(
+            Client(),
+            provider,
+            experiment.EvalBudget(MemoryStore(), TASK),
+            TASK,
+            PROMPT,
+            items,
+            model="m",
+            judge_model=None,
+        )
+    assert provider.calls == []
+
+
+def test_an_item_that_never_ran_sends_no_scores(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    client = Client()
+    run = experiment.run_label(
+        client,
+        Provider({("m", "Togo"): ProviderError("provider_error")}),
+        experiment.EvalBudget(MemoryStore(), TASK),
+        TASK,
+        PROMPT,
+        [_item("c", "Togo")],
+        model="m",
+        judge_model=None,
+    )
+    assert run.failures == {"c": "provider_error"}
+    assert run.scores == {} and client.scores == []

@@ -208,6 +208,18 @@ def seed(client: Any, task: Task, *, apply: bool) -> int:
     return 0
 
 
+def item_keys(items: list[Any]) -> list[str]:
+    """Each item's `metadata.id`, which ties its scores to it. An item without
+    one, or sharing one, would merge with another item's results silently, so
+    the whole set is refused instead."""
+    keys = [_meta(item).get("id") for item in items]
+    if not all(isinstance(key, str) and key for key in keys):
+        raise SystemExit("every dataset item needs a metadata.id; add items with 'seed'")
+    if len(set(keys)) != len(keys):
+        raise SystemExit("dataset items share a metadata.id")
+    return keys
+
+
 def resolve(client: Any, task: Task, label: str) -> Prompt:
     """The prompt under `label`, held to the same checks the router applies."""
     found = client.get_prompt(
@@ -230,6 +242,7 @@ def run_label(
     judge_model: str | None,
 ) -> Run:
     run = Run(prompt)
+    keys = item_keys(items)
 
     async def generate(*, item: Any, **_: Any) -> Any:
         key = _meta(item).get("id", "?")
@@ -260,6 +273,10 @@ def run_label(
 
     async def evaluate(*, input: Any, output: Any, expected_output: Any, metadata: Any, **_: Any):
         key = (metadata or {}).get("id", "?")
+        if key in run.failures:
+            # It never ran: no score at all, rather than zeros that read as a
+            # regression in Langfuse.
+            return []
         scores = score_bio(task, output, expected_output)
         text = bio_text(task, output)
         if judge_model and key not in run.failures:
@@ -292,8 +309,7 @@ def run_label(
         },
     )
     run.url = getattr(result, "dataset_run_url", None)
-    for item in items:
-        key = _meta(item).get("id", "?")
+    for key in keys:
         if key not in run.scores and key not in run.failures:
             run.failures[key] = "not_scored"
     return run
