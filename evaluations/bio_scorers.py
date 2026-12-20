@@ -14,6 +14,7 @@ on any code score, and it is better on the judge's overall score.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -40,6 +41,21 @@ JUDGE_SCORE = "judge_overall"
 
 #: "I" only as a capital; "my" and "me" at any case, so "My home is Ghana" counts.
 _FIRST_PERSON = re.compile(r"\b(?:I|I'm|I've|I'd|[Mm]y|[Mm]e)\b")
+#: Typographic quotes and apostrophes, folded to ASCII before matching.
+_QUOTES = str.maketrans(
+    {
+        "\N{RIGHT SINGLE QUOTATION MARK}": "'",
+        "\N{LEFT SINGLE QUOTATION MARK}": "'",
+        "\N{LEFT DOUBLE QUOTATION MARK}": '"',
+        "\N{RIGHT DOUBLE QUOTATION MARK}": '"',
+    }
+)
+
+
+def _fold(value: str) -> str:
+    return unicodedata.normalize("NFC", value).translate(_QUOTES)
+
+
 #: What leaks when a template or a missing value reaches the text.
 _PLACEHOLDER = re.compile(r"\b(?:null|N/A|undefined)\b|[{}]|\[[^\]]*\]")
 
@@ -48,6 +64,7 @@ def mentions(text: str, phrase: str) -> bool:
     """Whether `phrase` appears as a word or phrase, plural allowed: "visa"
     matches "visas". Case-insensitive, except an all-capitals acronym (US, UK,
     MBA, CV), which must match exactly, so "US" is never the word "us"."""
+    text, phrase = _fold(text), _fold(phrase)
     pattern = rf"(?<!\w){re.escape(phrase)}(?:s|es)?(?!\w)"
     flags = 0 if phrase.isupper() else re.IGNORECASE
     return re.search(pattern, text, flags) is not None

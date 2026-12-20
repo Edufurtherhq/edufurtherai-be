@@ -665,3 +665,16 @@ def test_an_item_that_never_ran_sends_no_scores(capped, monkeypatch):
     )
     assert run.failures == {"c": "provider_error"}
     assert run.scores == {} and client.scores == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I am from C\N{LATIN SMALL LETTER O WITH CIRCUMFLEX}te "
+        "d\N{RIGHT SINGLE QUOTATION MARK}Ivoire.",
+        # Decomposed: o followed by a combining circumflex.
+        "I am from Co\N{COMBINING CIRCUMFLEX ACCENT}te d'Ivoire.",
+    ],
+)
+def test_typographic_quotes_and_unicode_forms_still_match(text):
+    assert scorers.mentions(text, "C\N{LATIN SMALL LETTER O WITH CIRCUMFLEX}te d'Ivoire") is True
