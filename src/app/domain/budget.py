@@ -22,6 +22,7 @@ reservation would serialise every call on one row.
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -38,6 +39,8 @@ ALERT_THRESHOLDS = (0.5, 0.8)
 #: error: a budget that misses spend is no budget.
 UNPRICED_INPUT_USD_PER_MTOK = 2.0
 UNPRICED_OUTPUT_USD_PER_MTOK = 10.0
+
+logger = logging.getLogger(__name__)
 
 TASK_DAY = "task_day"
 PRODUCT_MONTH = "product_month"
@@ -118,6 +121,22 @@ def crossings(after: Spend, cost: float, caps: Caps) -> list[Crossing]:
             if getattr(before, scope) < line <= getattr(after, scope):
                 found.append(Crossing(scope, threshold, getattr(after, scope), cap))
     return found
+
+
+def log_crossings(spent: Spend, cost: float, caps: Caps, *, product: str, task: str) -> None:
+    """Log each alert threshold this call's `cost` crossed, once. Every caller
+    that records spend (the execute loop, the eval tool) logs through here."""
+    for crossing in crossings(spent, cost, caps):
+        logger.warning(
+            "budget threshold crossed scope=%s product=%s task=%s "
+            "threshold=%d%% spent_usd=%.4f cap_usd=%.2f",
+            crossing.scope,
+            product,
+            task,
+            round(crossing.threshold * 100),
+            crossing.spent,
+            crossing.cap,
+        )
 
 
 def charge(

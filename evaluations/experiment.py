@@ -32,13 +32,20 @@ from typing import Any
 from uuid import uuid4
 
 from bio_scorers import CODE_SCORES, JUDGE_SCORE, bio_text, means, score_bio, verdict
-from judge import JUDGE_MAX_TOKENS, JUDGE_PROMPT, JUDGE_VERSION, judge_source, parse_judgement
+from judge import (
+    JUDGE_MAX_TOKENS,
+    JUDGE_PROMPT,
+    JUDGE_VERSION,
+    RATINGS,
+    judge_source,
+    parse_judgement,
+)
 from langfuse import Evaluation
 from langfuse.api import NotFoundError
 
 from app.core.config import settings
 from app.domain.ai_router import POLICIES, CompletionResult, ProviderError, Task
-from app.domain.budget import blocked_by, caps_for, charge
+from app.domain.budget import blocked_by, caps_for, charge, log_crossings
 from app.infra.database import create_database
 from app.infra.prompts import check_langfuse_prompt, prompt_name
 from app.infra.providers import LiteLLMProvider, request_bytes
@@ -123,6 +130,15 @@ class EvalBudget:
             datetime.now(UTC),
         )
         await self.store.put(EVAL_PRODUCT, request_id, payload, {"status": "completed"})
+        now = datetime.now(UTC)
+        spent = await self.store.spend(EVAL_PRODUCT, self.task.value, now)
+        log_crossings(
+            spent,
+            cost,
+            caps_for(settings, EVAL_PRODUCT, self.task.value),
+            product=EVAL_PRODUCT,
+            task=self.task.value,
+        )
 
 
 @dataclass
@@ -246,9 +262,12 @@ def run_label(
         key = (metadata or {}).get("id", "?")
         scores = score_bio(task, output, expected_output)
         text = bio_text(task, output)
-        if judge_model and text is not None and key not in run.failures:
-            judged = await _judge(provider, budget, task, input, text, judge_model)
-            if judged is None:
+        if judge_model and key not in run.failures:
+            if text is None:
+                # Refused by the router: the worst judge score, so both runs
+                # are judged over the same items.
+                scores.update({f"judge_{name}": 0.0 for name in RATINGS})
+            elif (judged := await _judge(provider, budget, task, input, text, judge_model)) is None:
                 run.failures[key] = "judge_failed"
             else:
                 scores.update(judged)
@@ -344,6 +363,14 @@ def compare(client: Any, args: argparse.Namespace) -> int:
     if not args.no_judge and judge_model is None:
         print("Set EVAL_JUDGE_MODEL, or pass --no-judge (then no verdict is given).")
         return 1
+    if not settings.database_url.get_secret_value():
+        if not args.allow_memory_store:
+            print(
+                "Set DATABASE_URL to the router's database so the eval cap holds across runs, "
+                "or pass --allow-memory-store (the cap then holds within this run only)."
+            )
+            return 1
+        print("Warning: no DATABASE_URL; the eval cap holds within this run only.")
     models = ordered_models(task.value)
     if not models:
         print(f"No model is configured for {task.value}.")
@@ -406,6 +433,11 @@ def main(argv: list[str]) -> int:
     cmp_cmd.add_argument("--candidate", required=True)
     cmp_cmd.add_argument("--no-judge", action="store_true", help="code scores only, no verdict")
     cmp_cmd.add_argument("--local", action="store_true", help="use the local file, not Langfuse")
+    cmp_cmd.add_argument(
+        "--allow-memory-store",
+        action="store_true",
+        help="run without DATABASE_URL; the cap then holds within this run only",
+    )
     args = parser.parse_args(argv)
 
     client = LangfuseTracer().client

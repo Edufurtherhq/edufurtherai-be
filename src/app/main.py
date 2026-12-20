@@ -22,7 +22,7 @@ from app.domain.ai_router import (
     source_data_bytes,
     validate_candidate,
 )
-from app.domain.budget import blocked_by, caps_for, charge, crossings, missing_guardrails
+from app.domain.budget import blocked_by, caps_for, charge, log_crossings, missing_guardrails
 from app.infra.database import create_database
 from app.infra.log import configure_logging
 from app.infra.observability import LangfuseTracer
@@ -343,17 +343,7 @@ async def execute(
             recorded_at,
         )
         spent = await store.spend(body.product_id, body.task.value, recorded_at)
-        for crossing in crossings(spent, cost, caps):
-            logger.warning(
-                "budget threshold crossed scope=%s product=%s task=%s "
-                "threshold=%d%% spent_usd=%.4f cap_usd=%.2f",
-                crossing.scope,
-                body.product_id,
-                body.task.value,
-                round(crossing.threshold * 100),
-                crossing.spent,
-                crossing.cap,
-            )
+        log_crossings(spent, cost, caps, product=body.product_id, task=body.task.value)
 
     if stop := await over_budget():
         response = {

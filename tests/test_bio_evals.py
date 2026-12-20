@@ -373,7 +373,12 @@ def test_a_valid_label_resolves_with_its_version():
 
 def _args():
     return Namespace(
-        task="bio_draft", baseline="production", candidate="candidate", no_judge=False, local=True
+        task="bio_draft",
+        baseline="production",
+        candidate="candidate",
+        no_judge=False,
+        local=True,
+        allow_memory_store=True,
     )
 
 
@@ -568,3 +573,51 @@ def test_eval_spend_is_saved_in_postgres_and_counts_against_the_caps(monkeypatch
     assert after.product_month == pytest.approx(before.product_month + 0.25)
     assert after.router_month == pytest.approx(before.router_month + 0.25)
     assert budget.broken is None
+
+
+def test_a_refused_reply_scores_zero_on_the_judge_so_runs_compare_like_for_like(
+    capped, monkeypatch
+):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    provider = Provider({("m", "Ghana"): {"text": "**bold** I am from Ghana."}})
+    run = experiment.run_label(
+        Client(),
+        provider,
+        experiment.EvalBudget(MemoryStore(), TASK),
+        TASK,
+        PROMPT,
+        [_item("a", "Ghana")],
+        model="m",
+        judge_model="j",
+    )
+    assert run.failures == {}
+    assert run.scores["a"]["valid"] == 0.0
+    assert {run.scores["a"][f"judge_{n}"] for n in judge.RATINGS} == {0.0}
+    # The judge was never asked about a reply the router would refuse.
+    assert all(model == "m" for model, _ in provider.calls)
+
+
+def test_eval_spend_logs_the_same_budget_alerts_as_the_router(capped, monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 1.0})
+    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(
+            budget.record(
+                CompletionResult(output=None, estimated_cost_usd=0.6), "m", input_ceiling=1
+            )
+        )
+    assert "budget threshold crossed scope=product_month product=router_evals" in caplog.text
+    assert "threshold=50%" in caplog.text
+
+
+def test_compare_refuses_a_forgetful_store_unless_allowed(capped, monkeypatch, capsys):
+    from pydantic import SecretStr
+
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    monkeypatch.setattr(experiment.settings, "database_url", SecretStr(""))
+    args = _args()
+    args.allow_memory_store = False
+    assert experiment.compare(PromptClient({}), args) == 1
+    assert "Set DATABASE_URL" in capsys.readouterr().out
