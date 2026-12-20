@@ -315,7 +315,23 @@ def run_label(
     return run
 
 
+#: A judge reply that can't be read is asked for once more. One stray failure
+#: (a dropped connection, a rare cut-off) would otherwise block the whole
+#: comparison. Each attempt is checked against the caps and charged.
+JUDGE_ATTEMPTS = 2
+
+
 async def _judge(
+    provider: Any, budget: EvalBudget, task: Task, facts: Any, text: str, model: str
+) -> dict[str, float] | None:
+    for _ in range(JUDGE_ATTEMPTS):
+        scores = await _judge_once(provider, budget, task, facts, text, model)
+        if scores is not None:
+            return scores
+    return None
+
+
+async def _judge_once(
     provider: Any, budget: EvalBudget, task: Task, facts: Any, text: str, model: str
 ) -> dict[str, float] | None:
     source = judge_source(facts if isinstance(facts, dict) else {}, text)
