@@ -31,6 +31,7 @@ class TraceHandle:
         prompt: Any = None,
         prompt_version: str | None = None,
         prompt_source: str | None = None,
+        prompt_sha256: str | None = None,
     ) -> GenerationHandle:
         if self.span is None:
             return GenerationHandle()
@@ -43,6 +44,7 @@ class TraceHandle:
                     "attempt": attempt,
                     **({"prompt_version": prompt_version} if prompt_version else {}),
                     **({"prompt_source": prompt_source} if prompt_source else {}),
+                    **({"prompt_sha256": prompt_sha256} if prompt_sha256 else {}),
                 },
                 # Links the generation to its Langfuse prompt version, so
                 # scores and costs roll up per prompt version.

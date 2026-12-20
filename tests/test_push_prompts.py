@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from langfuse.api import NotFoundError
 
 from app.domain.ai_router import PROMPT_VERSIONS, Task
 from app.infra.providers import SYSTEM_PROMPTS
@@ -23,8 +24,11 @@ class Client:
         self.existing, self.created, self.flushed = existing, [], False
 
     def get_prompt(self, name, **kwargs):
+        self.label = kwargs.get("label")
+        if isinstance(self.existing, Exception):
+            raise self.existing
         if name not in self.existing:
-            raise LookupError(name)
+            raise NotFoundError(body="missing")
         return self.existing[name]
 
     def create_prompt(self, **kwargs):
@@ -77,3 +81,24 @@ def test_refuses_to_publish_a_prompt_the_router_would_refuse(client, monkeypatch
 def test_unconfigured_langfuse_exits_nonzero(monkeypatch):
     monkeypatch.setattr(push, "LangfuseTracer", lambda: type("T", (), {"client": None})())
     assert push.main([]) == 1
+
+
+def test_reads_the_latest_version_not_the_served_one(client):
+    push.main([])
+    assert client.label == "latest"
+
+
+def test_an_existing_prompt_with_other_text_is_never_overwritten_or_relabelled(monkeypatch, capsys):
+    fake = Client({"router/bio_draft": Existing("a newer winning prompt", "bio_draft-v9")})
+    monkeypatch.setattr(push, "LangfuseTracer", lambda: type("T", (), {"client": fake})())
+    assert push.main(["--apply", "--label", "production"]) == 0
+    assert "router/bio_draft" not in {c["name"] for c in fake.created}
+    assert "router/bio_draft: exists with other text" in capsys.readouterr().out
+
+
+def test_a_read_error_writes_nothing(monkeypatch, capsys):
+    fake = Client(ConnectionError("down"))
+    monkeypatch.setattr(push, "LangfuseTracer", lambda: type("T", (), {"client": fake})())
+    assert push.main(["--apply"]) == 1
+    assert fake.created == []
+    assert "could not read Langfuse (ConnectionError)" in capsys.readouterr().out

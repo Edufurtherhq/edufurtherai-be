@@ -967,3 +967,26 @@ def test_a_generation_is_linked_to_its_langfuse_prompt():
         "prompt_version": "bio_draft-v3",
         "prompt_source": "langfuse",
     }
+
+
+def test_the_prompt_is_resolved_before_the_request_is_claimed(monkeypatch, one_model):
+    from app.main import prompts
+
+    order = []
+    real_get, real_resolve = store.get, prompts.resolve
+
+    async def get(*args):
+        order.append("claim")
+        return await real_get(*args)
+
+    async def resolve(task):
+        order.append("prompt")
+        return await real_resolve(task)
+
+    monkeypatch.setattr(provider, "complete", _priced([]))
+    monkeypatch.setattr(store, "get", get)
+    monkeypatch.setattr(prompts, "resolve", resolve)
+
+    _post(TestClient(app), request("resolve-order"))
+
+    assert order[:2] == ["prompt", "claim"]

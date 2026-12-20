@@ -95,9 +95,13 @@ deploy (`src/app/infra/prompts.py`). The code copy (`SYSTEM_PROMPTS`,
   number goes on the trace, which is linked to the prompt.
 - **Refused, so the code copy is used instead:** a prompt that is not text,
   is over 32,768 characters, lacks `NEVER_VERIFIES` word for word, holds a
-  `{{variable}}`, has no valid version, or reuses the code copy's version with
-  different text. So is Langfuse being off, slow or down. A refusal logs one
-  warning with the reason.
+  `{{variable}}`, has no valid version, names a version older than the code
+  copy's, reuses the code copy's version with different text, or reuses a
+  version name already served with other text. So is Langfuse being off, slow
+  (`LANGFUSE_PROMPT_TIMEOUT_SECONDS`, default 2) or down. A refusal logs one
+  warning with the reason; every generation records the prompt text's sha256.
+- **Fetched before the request is claimed,** so a slow fetch never leaves an
+  Idempotency-Key in progress.
 - **Starting out:** with `PYTHONPATH=src`, `uv run python evaluations/push_prompts.py`
   (dry run, then `--apply`) copies the code prompts into Langfuse as each task's first version.
 - **Refreshing the code copy:** when a Langfuse version wins its tests, copy its

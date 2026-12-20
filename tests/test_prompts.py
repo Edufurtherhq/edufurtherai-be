@@ -44,6 +44,7 @@ def enabled(monkeypatch):
     monkeypatch.setattr(prompts_module.settings, "langfuse_prompts_enabled", True)
     monkeypatch.setattr(prompts_module.settings, "langfuse_prompt_label", "production")
     monkeypatch.setattr(prompts_module.settings, "langfuse_prompt_cache_seconds", 60)
+    monkeypatch.setattr(prompts_module.settings, "langfuse_prompt_timeout_seconds", 2)
 
 
 def _resolve(client):
@@ -87,6 +88,9 @@ def test_the_code_copy_passes_with_its_own_version():
         (GOOD, {"version": "bio_draft@lf12"}, "bad_version"),
         # Edited text that kept the code copy's version: provenance would lie.
         (GOOD, {"version": PROMPT_VERSIONS[TASK]}, "version_not_bumped"),
+        # A version older than the code copy's is retired.
+        (GOOD, {"version": "bio_draft-v1"}, "retired_version"),
+        (GOOD, {"version": "bio_draft-v0"}, "retired_version"),
     ],
 )
 def test_hostile_or_unsafe_prompts_are_refused(text, config, reason):
@@ -117,6 +121,8 @@ def test_a_valid_langfuse_prompt_is_used(enabled):
     assert name == "router/bio_draft"
     assert kwargs["label"] == "production" and kwargs["type"] == "text"
     assert kwargs["cache_ttl_seconds"] == 60
+    assert kwargs["fetch_timeout_seconds"] == 2 and kwargs["max_retries"] == 0
+    assert len(resolved.sha256) == 64
 
 
 def test_langfuse_down_uses_the_code_copy_and_logs_no_secret(enabled, caplog):
@@ -145,3 +151,39 @@ def test_a_rejected_langfuse_prompt_uses_the_code_copy(enabled, prompt, caplog):
     assert resolved.text == SYSTEM_PROMPTS[TASK]
     assert resolved.version == PROMPT_VERSIONS[TASK]
     assert "langfuse prompt rejected" in caplog.text
+
+
+def test_one_version_name_serves_one_text(enabled, caplog):
+    source = PromptSource(Client(Prompt()))
+    assert asyncio.run(source.resolve(TASK)).source == LANGFUSE
+    # Same name, same text: still fine.
+    assert asyncio.run(source.resolve(TASK)).source == LANGFUSE
+    # Same name, new text: refused, the code copy is served.
+    source.client = Client(Prompt(text=GOOD + " Keep it warm."))
+    with caplog.at_level(logging.WARNING):
+        resolved = asyncio.run(source.resolve(TASK))
+    assert resolved.source == CODE
+    assert "reason=version_reused" in caplog.text
+
+
+def test_a_slow_langfuse_falls_back_within_the_timeout(enabled, monkeypatch, caplog):
+    import time
+
+    monkeypatch.setattr(prompts_module.settings, "langfuse_prompt_timeout_seconds", 0)
+
+    class Slow(Client):
+        def get_prompt(self, name, **kwargs):
+            time.sleep(3)
+            return Prompt()
+
+    async def timed():
+        started = time.monotonic()
+        resolved = await PromptSource(Slow(None)).resolve(TASK)
+        return resolved, time.monotonic() - started
+
+    with caplog.at_level(logging.WARNING):
+        # asyncio.run then waits for the abandoned thread; the request did not.
+        resolved, waited = asyncio.run(timed())
+    assert resolved.source == CODE
+    assert waited < 2
+    assert "TimeoutError" in caplog.text

@@ -9,13 +9,16 @@ With PYTHONPATH=src, as for run.py (evaluations/README.md):
 Needs LANGFUSE_ENABLED=true and the Langfuse keys in the environment (the same
 settings the router reads). Each prompt is `router/<task>`, text type, with
 `{"version": "<PROMPT_VERSIONS entry>"}` in its config, which the router
-requires. A task whose Langfuse prompt already carries the same text and
-version is skipped. Without --label the new versions get no label, so nothing
-is served until someone promotes them in Langfuse.
+requires. It only creates prompts that do not exist yet: a prompt already in
+Langfuse is never given a new version or a label from here, so a run can never
+roll back a prompt promoted in Langfuse. Without --label the new versions get no
+label, so nothing is served until someone promotes them in Langfuse.
 """
 
 import argparse
 import sys
+
+from langfuse.api import NotFoundError
 
 from app.domain.ai_router import PROMPT_VERSIONS, Task
 from app.infra.observability import LangfuseTracer
@@ -40,12 +43,18 @@ def main(argv: list[str]) -> int:
             print(f"{name}: code copy fails the router's check ({reason}); fix it first.")
             return 1
         try:
-            latest = client.get_prompt(name, type="text", cache_ttl_seconds=0, max_retries=0)
+            latest = client.get_prompt(
+                name, label="latest", type="text", cache_ttl_seconds=0, max_retries=0
+            )
+        except NotFoundError:
+            latest = None
+        except Exception as exc:
+            print(f"{name}: could not read Langfuse ({type(exc).__name__}); nothing written.")
+            return 1
+        if latest is not None:
             same = latest.prompt == text and (latest.config or {}).get("version") == version
-        except Exception:
-            same = False  # not in Langfuse yet
-        if same:
-            print(f"{name}: already {version}, skipped")
+            note = f"already {version}" if same else "exists with other text; edit it in Langfuse"
+            print(f"{name}: {note}, skipped")
             continue
         if not args.apply:
             print(f"{name}: would create {version}")

@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     langfuse_prompts_enabled: bool = False
     langfuse_prompt_label: str = Field(default="production", min_length=1, max_length=64)
     langfuse_prompt_cache_seconds: int = Field(default=60, ge=0, le=3600)
+    langfuse_prompt_timeout_seconds: int = Field(default=2, ge=1, le=10)
     database_url: SecretStr = SecretStr("")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 

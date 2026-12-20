@@ -188,6 +188,10 @@ async def execute(
             "SOURCE_DATA_TOO_LARGE",
             "Source data exceeds the bounded excerpt limit",
         )
+    # Resolved once, so every attempt (fallbacks too) uses the same prompt and
+    # the response reports the version really sent. Before the request is
+    # claimed, so a slow or cancelled fetch never strands its Idempotency-Key.
+    resolved = await prompts.resolve(body.task)
     payload = body.model_dump(mode="json")
     existing = await store.get(body.product_id, body.idempotency_key)
     if existing:
@@ -248,9 +252,6 @@ async def execute(
             "Request rate limit exceeded",
             True,
         )
-    # Resolved once, so every attempt (fallbacks too) uses the same prompt
-    # and the response reports the version that was really sent.
-    resolved = await prompts.resolve(body.task)
     prompt_version = resolved.version
     completed_model: str | None = None
     trace = tracer.start(
@@ -381,6 +382,7 @@ async def execute(
                 prompt=resolved.client,
                 prompt_version=resolved.version,
                 prompt_source=resolved.source,
+                prompt_sha256=resolved.sha256,
             )
             try:
                 result = await provider.complete(
