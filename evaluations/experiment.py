@@ -29,9 +29,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from bio_scorers import CODE_SCORES, JUDGE_SCORE, bio_text, means, score_bio, verdict
 from judge import JUDGE_MAX_TOKENS, JUDGE_PROMPT, JUDGE_VERSION, judge_source, parse_judgement
+from langfuse import Evaluation
 from langfuse.api import NotFoundError
 
 from app.core.config import settings
@@ -54,7 +56,7 @@ def eval_store() -> MemoryStore | PostgresStore:
 
 
 class BudgetStop(Exception):
-    """The eval cap, or a cap above it, is reached."""
+    """The eval cap, or a cap above it, is reached, or spend could not be saved."""
 
 
 @dataclass
@@ -64,8 +66,13 @@ class EvalBudget:
     store: Any
     task: Task
     spent_usd: float = 0.0
+    #: Set when spend could not be saved: every later call is refused, because
+    #: a cap that cannot count is no cap.
+    broken: str | None = None
 
     async def check(self) -> None:
+        if self.broken:
+            raise BudgetStop(self.broken)
         now = datetime.now(UTC)
         spend = await self.store.spend(EVAL_PRODUCT, self.task.value, now)
         if scope := blocked_by(spend, caps_for(settings, EVAL_PRODUCT, self.task.value)):
@@ -80,9 +87,29 @@ class EvalBudget:
             output_ceiling=POLICIES[self.task].max_output_tokens,
         )
         self.spent_usd += cost
+        try:
+            await self._save(billed, model, cost)
+        except Exception as exc:
+            self.broken = "spend_not_saved"
+            raise BudgetStop(self.broken) from exc
+
+    async def _save(self, billed: CompletionResult, model: str, cost: float) -> None:
+        """Through the router's own request path: a request row under the eval
+        caller (Postgres needs it as the usage row's parent), the usage, then
+        the request settled, as the execute loop does."""
+        request_id = f"eval_{uuid4().hex}"
+        payload = {
+            "feature_id": "prompt_experiment",
+            "task": self.task.value,
+            "taskrelation_id": request_id,
+        }
+        if isinstance(self.store, PostgresStore):
+            await self.store.claim(
+                EVAL_PRODUCT, request_id, payload, request_id, settings.model_policy_version
+            )
         await self.store.record_usage(
             {
-                "request_id": f"eval_{datetime.now(UTC):%Y%m%d%H%M%S%f}",
+                "request_id": request_id,
                 "product_id": EVAL_PRODUCT,
                 "task": self.task.value,
                 "provider": model.split("/", 1)[0],
@@ -95,6 +122,7 @@ class EvalBudget:
             },
             datetime.now(UTC),
         )
+        await self.store.put(EVAL_PRODUCT, request_id, payload, {"status": "completed"})
 
 
 @dataclass
@@ -200,15 +228,18 @@ def run_label(
                 max_tokens=POLICIES[task].max_output_tokens,
                 system_prompt=prompt.text,
             )
+            await budget.record(result, model, input_ceiling=ceiling)
         except BudgetStop as exc:
             run.failures[key] = f"budget:{exc}"
             return None
         except ProviderError as exc:
-            if exc.billed is not None:
-                await budget.record(exc.billed, model, input_ceiling=ceiling)
             run.failures[key] = exc.category
+            if exc.billed is not None:
+                try:
+                    await budget.record(exc.billed, model, input_ceiling=ceiling)
+                except BudgetStop as stop:
+                    run.failures[key] = f"budget:{stop}"
             return None
-        await budget.record(result, model, input_ceiling=ceiling)
         return result.output
 
     async def evaluate(*, input: Any, output: Any, expected_output: Any, metadata: Any, **_: Any):
@@ -222,7 +253,7 @@ def run_label(
             else:
                 scores.update(judged)
         run.scores[key] = scores
-        return [{"name": name, "value": value} for name, value in scores.items()]
+        return [Evaluation(name=name, value=value) for name, value in scores.items()]
 
     # Called with no running event loop: the SDK runs the async task and
     # evaluator on a loop of its own, one per run.
@@ -253,6 +284,7 @@ async def _judge(
     provider: Any, budget: EvalBudget, task: Task, facts: Any, text: str, model: str
 ) -> dict[str, float] | None:
     source = judge_source(facts if isinstance(facts, dict) else {}, text)
+    ceiling = request_bytes(JUDGE_PROMPT, source)
     try:
         await budget.check()
         result = await provider.complete(
@@ -262,13 +294,16 @@ async def _judge(
             max_tokens=JUDGE_MAX_TOKENS,
             system_prompt=JUDGE_PROMPT,
         )
-    except (BudgetStop, ProviderError) as exc:
-        if isinstance(exc, ProviderError) and exc.billed is not None:
-            await budget.record(
-                exc.billed, model, input_ceiling=request_bytes(JUDGE_PROMPT, source)
-            )
+        await budget.record(result, model, input_ceiling=ceiling)
+    except BudgetStop:
         return None
-    await budget.record(result, model, input_ceiling=request_bytes(JUDGE_PROMPT, source))
+    except ProviderError as exc:
+        if exc.billed is not None:
+            try:
+                await budget.record(exc.billed, model, input_ceiling=ceiling)
+            except BudgetStop:
+                pass
+        return None
     return parse_judgement(result.output)
 
 

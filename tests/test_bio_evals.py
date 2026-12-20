@@ -1,7 +1,9 @@
 import asyncio
 import json
+import os
 import sys
 from argparse import Namespace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -248,6 +250,7 @@ class Client:
 
     def __init__(self):
         self.experiments = []
+        self.scores = []
 
     def run_experiment(self, *, data, task, evaluators, **kwargs):
         self.experiments.append(kwargs)
@@ -256,12 +259,14 @@ class Client:
             for item in data:
                 output = await task(item=item)
                 for evaluator in evaluators:
-                    await evaluator(
+                    results = await evaluator(
                         input=item["input"],
                         output=output,
                         expected_output=item["expected_output"],
                         metadata=item["metadata"],
                     )
+                    # As the SDK does before create_score.
+                    self.scores.extend((r.name, r.value) for r in results)
 
         asyncio.run(go())
         return Namespace(dataset_run_url="https://langfuse.example/run")
@@ -470,3 +475,96 @@ def test_a_billed_but_unusable_reply_still_counts_against_the_cap(capped, monkey
     assert run.failures == {"a": "provider_output_truncated"}
     assert budget.spent_usd == pytest.approx(0.002)
     assert budget.store.usage[0]["estimated_cost_usd"] == pytest.approx(0.002)
+
+
+def test_an_acronym_matches_only_in_capitals():
+    assert scorers.mentions("Reach out to us any time.", "US") is False
+    assert scorers.mentions("I studied in the US.", "US") is True
+    assert scorers.mentions("I hold an mba.", "MBA") is False
+
+
+def test_a_capitalised_my_or_me_is_first_person():
+    text = "My home is Ghana. My goal is a Master's in Canada."
+    assert scorers.score_bio(TASK, {"text": text}, None)["first_person"] == 1.0
+
+
+def test_stray_spaces_are_not_an_em_dash_or_emoji_repair():
+    scores = scorers.score_bio(TASK, {"text": "I am from Ghana.  I study law. "}, None)
+    assert scores["valid"] == 1.0 and scores["clean_first_time"] == 1.0
+
+
+def test_scores_reach_langfuse_as_evaluations(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    client = Client()
+    experiment.run_label(
+        client,
+        Provider({("m", "Ghana"): {"text": "I am from Ghana."}}),
+        experiment.EvalBudget(MemoryStore(), TASK),
+        TASK,
+        PROMPT,
+        [_item("a", "Ghana")],
+        model="m",
+        judge_model=None,
+    )
+    assert ("facts_covered", 1.0) in client.scores
+    assert {name for name, _ in client.scores} == set(scorers.CODE_SCORES)
+
+
+def test_each_call_is_a_settled_request_under_the_eval_caller(capped):
+    store = MemoryStore()
+    budget = experiment.EvalBudget(store, TASK)
+    asyncio.run(
+        budget.record(CompletionResult(output=None, estimated_cost_usd=0.001), "m", input_ceiling=1)
+    )
+    request_id = store.usage[0]["request_id"]
+    assert request_id.startswith("eval_") and len(request_id) == len("eval_") + 32
+    assert store.records[("router_evals", request_id)].response == {"status": "completed"}
+
+
+class BrokenStore(MemoryStore):
+    async def record_usage(self, usage, now):
+        raise RuntimeError("database down")
+
+
+def test_spend_that_cannot_be_saved_stops_the_whole_run(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    provider = Provider(
+        {("m", "Ghana"): {"text": "I am from Ghana."}, ("m", "Kenya"): {"text": "I am from Kenya."}}
+    )
+    budget = experiment.EvalBudget(BrokenStore(), TASK)
+    run = experiment.run_label(
+        Client(),
+        provider,
+        budget,
+        TASK,
+        PROMPT,
+        [_item("a", "Ghana"), _item("b", "Kenya")],
+        model="m",
+        judge_model=None,
+    )
+    # The first call was billed and not saved; the second is never made.
+    assert len(provider.calls) == 1
+    assert run.failures == {"a": "budget:spend_not_saved", "b": "budget:spend_not_saved"}
+
+
+@pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="needs DATABASE_URL (CI sets it)")
+def test_eval_spend_is_saved_in_postgres_and_counts_against_the_caps(monkeypatch):
+    from app.infra.database import create_database
+    from app.infra.store import PostgresStore
+
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    store = PostgresStore(create_database(os.environ["DATABASE_URL"], pooled=False)[1])
+    budget = experiment.EvalBudget(store, TASK)
+
+    async def go():
+        before = await store.spend("router_evals", TASK.value, datetime.now(UTC))
+        await budget.record(
+            CompletionResult(output=None, estimated_cost_usd=0.25), "m", input_ceiling=1
+        )
+        after = await store.spend("router_evals", TASK.value, datetime.now(UTC))
+        return before, after
+
+    before, after = asyncio.run(go())
+    assert after.product_month == pytest.approx(before.product_month + 0.25)
+    assert after.router_month == pytest.approx(before.router_month + 0.25)
+    assert budget.broken is None

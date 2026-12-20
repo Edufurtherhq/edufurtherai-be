@@ -68,4 +68,4 @@ jobs:
           DATABASE_URL: postgresql+asyncpg://router:router@localhost:5432/router
         run: |
           uv run alembic upgrade head
-          uv run pytest tests/test_postgres_store.py tests/test_budget_stores.py -p no:cacheprovider
+          uv run pytest tests/test_postgres_store.py tests/test_budget_stores.py tests/test_bio_evals.py -p no:cacheprovider

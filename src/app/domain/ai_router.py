@@ -264,6 +264,11 @@ def _clean_bio_text(text: str) -> str:
     return text.strip()
 
 
+def bio_needs_repair(text: str) -> bool:
+    """Whether a bio holds an em dash or emoji the router would repair."""
+    return _FORBIDDEN_IN_BIO.search(text) is not None
+
+
 def _normalize_bio(output: dict[str, Any]) -> dict[str, Any]:
     text = output.get("text")
     if not isinstance(text, str):

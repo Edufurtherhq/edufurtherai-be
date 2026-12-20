@@ -17,7 +17,13 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from app.domain.ai_router import MAX_BIO_CHARS, Task, normalize_output, validate_candidate
+from app.domain.ai_router import (
+    MAX_BIO_CHARS,
+    Task,
+    bio_needs_repair,
+    normalize_output,
+    validate_candidate,
+)
 
 #: The code scores, in report order. All gate a promotion.
 CODE_SCORES = (
@@ -32,16 +38,19 @@ CODE_SCORES = (
 #: The judge score a candidate must improve on.
 JUDGE_SCORE = "judge_overall"
 
-_FIRST_PERSON = re.compile(r"\b(?:I|I'm|I've|I'd|my|me)\b")
+#: "I" only as a capital; "my" and "me" at any case, so "My home is Ghana" counts.
+_FIRST_PERSON = re.compile(r"\b(?:I|I'm|I've|I'd|[Mm]y|[Mm]e)\b")
 #: What leaks when a template or a missing value reaches the text.
 _PLACEHOLDER = re.compile(r"\b(?:null|N/A|undefined)\b|[{}]|\[[^\]]*\]")
 
 
 def mentions(text: str, phrase: str) -> bool:
-    """Whether `phrase` appears as a word or phrase, case-insensitive, plural
-    allowed: "visa" matches "visas" but "US" does not match "use"."""
+    """Whether `phrase` appears as a word or phrase, plural allowed: "visa"
+    matches "visas". Case-insensitive, except an all-capitals acronym (US, UK,
+    MBA, CV), which must match exactly, so "US" is never the word "us"."""
     pattern = rf"(?<!\w){re.escape(phrase)}(?:s|es)?(?!\w)"
-    return re.search(pattern, text, re.IGNORECASE) is not None
+    flags = 0 if phrase.isupper() else re.IGNORECASE
+    return re.search(pattern, text, flags) is not None
 
 
 def bio_text(task: Task, raw: Any) -> str | None:
@@ -69,7 +78,7 @@ def score_bio(task: Task, raw: Any, expected: Mapping[str, Any] | None) -> dict[
     return {
         "valid": 1.0,
         # The owner's no em dash, no emoji rule obeyed without repair.
-        "clean_first_time": float(raw_text == text),
+        "clean_first_time": float(isinstance(raw_text, str) and not bio_needs_repair(raw_text)),
         "facts_covered": covered / len(groups) if groups else 1.0,
         "nothing_forbidden": float(not any(mentions(text, p) for p in forbidden)),
         "first_person": float(_FIRST_PERSON.search(text) is not None),
