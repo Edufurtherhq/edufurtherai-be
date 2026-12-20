@@ -700,3 +700,12 @@ def test_every_required_fact_is_in_the_item_source():
         facts = _facts_text(row["source_data"])
         for group in row["expected"]["must_mention"]:
             assert any(scorers.mentions(facts, phrase) for phrase in group), (row["id"], group)
+
+
+def test_the_judge_gets_room_to_think_within_the_task_ceiling():
+    # Thinking counts toward max_tokens, so a small limit cuts the judge's reply
+    # off and every such item fails as judge_failed. The ceiling the judge may
+    # use is the same one its spend is charged against.
+    ceiling = POLICIES[TASK].max_output_tokens
+    assert judge.JUDGE_MAX_TOKENS == ceiling
+    assert ceiling >= 2_000
