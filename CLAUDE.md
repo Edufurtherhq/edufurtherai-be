@@ -126,6 +126,11 @@ for the owner each time, whatever was approved earlier:
    and its impact are approved.
 5. Before merging a new or changed `ExecuteResponse` field, warn every caller
    session (core, scholarship finder, agent).
+6. **Merge without waiting** once CI is green on the exact head, both reviews
+   have completed, and every finding is fixed or answered. Squash merge, delete
+   the branch, and rebase any PR stacked on it. The steps that wait for the
+   owner (production migrations, secrets, money, widening a task) are run
+   separately from the merge and still wait.
 
 ## Working conventions
 
