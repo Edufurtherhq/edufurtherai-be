@@ -1,0 +1,31 @@
+# Dependabot. Adapted 2026-12-19 from the core backend's, with Python security
+# updates added (owner decision, docs/decisions.md).
+#
+# GitHub Actions: monthly version updates, grouped into one PR, at most one open.
+#
+# Python (uv): security updates only. open-pull-requests-limit 0 turns off
+# routine version bumps, so uv.lock changes only when a dependency has a known
+# vulnerability. Security updates also need "Dependabot alerts" and "Dependabot
+# security updates" on in the repository's security settings.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 1
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      python-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
