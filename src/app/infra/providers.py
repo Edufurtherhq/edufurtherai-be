@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from app.core.config import settings
+from app.core.errors import exception_summary
 from app.domain.ai_router import CompletionResult, ProviderError, Task
 
 logger = logging.getLogger(__name__)
@@ -192,11 +193,12 @@ def _parse_output(content: str | None, finish_reason: str | None, model: str, ta
                 return json.loads(cleaned[start : end + 1])
             except json.JSONDecodeError:
                 pass
+        # The length, never the text: a reply can quote the caller's payload.
         logger.warning(
-            "provider output was not JSON model=%s task=%s head=%r",
+            "provider output was not JSON model=%s task=%s length=%d",
             model,
             task.value,
-            cleaned[:120],
+            len(cleaned),
         )
         raise ProviderError("provider_output_invalid", retryable=False) from None
 
@@ -213,7 +215,8 @@ class LiteLLMProvider:
             from litellm import acompletion
 
             provider_name = model.split("/", 1)[0]
-            api_key = settings.provider_keys.get(provider_name)
+            secret = settings.provider_keys.get(provider_name)
+            api_key = secret.get_secret_value() if secret else ""
             result = await acompletion(
                 model=model,
                 messages=[
@@ -249,7 +252,7 @@ class LiteLLMProvider:
         except Exception as exc:
             name = type(exc).__name__.lower()
             retryable = any(x in name for x in ("timeout", "ratelimit", "serviceunavailable"))
-            logger.warning("provider call failed model=%s error=%s", model, exc, exc_info=True)
+            logger.warning("provider call failed model=%s error=%s", model, exception_summary(exc))
             raise ProviderError(
                 "provider_transient" if retryable else "provider_error", retryable
             ) from exc
