@@ -79,6 +79,36 @@ which can echo the request. The same rules
 as the core backend's logs. `LOG_LEVEL` sets the level (default `INFO`).
 Secrets in settings are `SecretStr`, so a settings dump never shows them.
 
+## Prompts
+
+System prompts are served from Langfuse when `LANGFUSE_PROMPTS_ENABLED=true`,
+so a prompt can be edited, tested against datasets and promoted without a
+deploy (`src/app/infra/prompts.py`). The code copy (`SYSTEM_PROMPTS`,
+`PROMPT_VERSIONS`) is the fallback.
+
+- **Name and label:** `router/<task>`, label `LANGFUSE_PROMPT_LABEL` (default
+  `production`), cached in the process for `LANGFUSE_PROMPT_CACHE_SECONDS`
+  (default 60).
+- **Version:** each Langfuse prompt's config names its version,
+  `{"version": "<task>-v<N>"}`, and that is what the response reports as
+  `prompt_version`, in the pattern the platform stores. The Langfuse version
+  number goes on the trace, which is linked to the prompt.
+- **Refused, so the code copy is used instead:** a prompt that is not text,
+  is over 32,768 characters, lacks `NEVER_VERIFIES` word for word, holds a
+  `{{variable}}`, has no valid version, names a version older than the code
+  copy's, reuses the code copy's version with different text, or reuses a
+  version name already served with other text. So is Langfuse being off, slow
+  (`LANGFUSE_PROMPT_TIMEOUT_SECONDS`, default 2) or down. A refusal logs one
+  warning with the reason; every generation records the prompt text's sha256.
+- **Fetched before the request is claimed,** so a slow fetch never leaves an
+  Idempotency-Key in progress.
+- **Starting out:** with `PYTHONPATH=src`, `uv run python evaluations/push_prompts.py`
+  (dry run, then `--apply`) copies the code prompts into Langfuse as each task's first version.
+- **Refreshing the code copy:** when a Langfuse version wins its tests, copy its
+  text and version into `SYSTEM_PROMPTS` and `PROMPT_VERSIONS` in a PR and
+  update `tests/test_prompt_pins.py`, which fails whenever a prompt's text and
+  version drift apart.
+
 ## Spend caps
 
 Every call is checked against three caps before each attempt, fallbacks

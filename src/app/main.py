@@ -15,7 +15,6 @@ from app.core.config import settings
 from app.core.errors import exception_summary
 from app.domain.ai_router import (
     POLICIES,
-    PROMPT_VERSIONS,
     CompletionResult,
     ProviderError,
     TerminalStatus,
@@ -27,6 +26,7 @@ from app.domain.budget import blocked_by, caps_for, charge, crossings, missing_g
 from app.infra.database import create_database
 from app.infra.log import configure_logging
 from app.infra.observability import LangfuseTracer
+from app.infra.prompts import PromptSource
 from app.infra.providers import LiteLLMProvider, request_bytes
 from app.infra.store import MemoryStore, PostgresStore, RequestIdConflict
 
@@ -49,6 +49,8 @@ else:
     store = MemoryStore()
 provider = LiteLLMProvider()
 tracer = LangfuseTracer()
+# Shares the tracer's Langfuse client: one client, one set of keys.
+prompts = PromptSource(tracer.client)
 
 
 def ordered_models(task: str) -> list[str]:
@@ -186,6 +188,10 @@ async def execute(
             "SOURCE_DATA_TOO_LARGE",
             "Source data exceeds the bounded excerpt limit",
         )
+    # Resolved once, so every attempt (fallbacks too) uses the same prompt and
+    # the response reports the version really sent. Before the request is
+    # claimed, so a slow or cancelled fetch never strands its Idempotency-Key.
+    resolved = await prompts.resolve(body.task)
     payload = body.model_dump(mode="json")
     existing = await store.get(body.product_id, body.idempotency_key)
     if existing:
@@ -246,7 +252,7 @@ async def execute(
             "Request rate limit exceeded",
             True,
         )
-    prompt_version = PROMPT_VERSIONS.get(body.task)
+    prompt_version = resolved.version
     completed_model: str | None = None
     trace = tracer.start(
         request_id=request_id,
@@ -310,7 +316,7 @@ async def execute(
             billed.input_tokens,
             billed.output_tokens,
             # Bytes sent are at least the input token count.
-            input_ceiling=request_bytes(body.task, body.source_data),
+            input_ceiling=request_bytes(resolved.text, body.source_data),
             output_ceiling=policy.max_output_tokens,
         )
         if estimated:
@@ -370,13 +376,21 @@ async def execute(
             if attempt > 1 and (stop := await over_budget()):
                 status = stop
                 break
-            generation = trace.start_generation(model, attempt)
+            generation = trace.start_generation(
+                model,
+                attempt,
+                prompt=resolved.client,
+                prompt_version=resolved.version,
+                prompt_source=resolved.source,
+                prompt_sha256=resolved.sha256,
+            )
             try:
                 result = await provider.complete(
                     task=body.task,
                     source_data=body.source_data,
                     model=model,
                     max_tokens=policy.max_output_tokens,
+                    system_prompt=resolved.text,
                 )
                 if isinstance(result, CompletionResult):
                     output = result.output
