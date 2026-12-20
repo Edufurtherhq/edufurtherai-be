@@ -10,3 +10,4 @@ node_modules/
 outputs/*.png
 outputs/*.ndjson
 *.pyc
+.coverage
