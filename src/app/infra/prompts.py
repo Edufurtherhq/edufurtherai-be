@@ -79,7 +79,9 @@ def check_langfuse_prompt(task: Task, text: object, config: object) -> str | Non
     if "{{" in text:
         return "unfilled_variable"
     version = config.get("version") if isinstance(config, dict) else None
-    pattern = rf"{re.escape(task.value)}-v([0-9]+)"
+    # Nine digits at most: a version number is never bigger, and an unbounded
+    # one could exceed Python's int() digit limit and raise.
+    pattern = rf"{re.escape(task.value)}-v([0-9]{{1,9}})"
     match = re.fullmatch(pattern, version) if isinstance(version, str) else None
     if match is None:
         return "bad_version"
@@ -129,16 +131,12 @@ class PromptSource:
             )
             return code_prompt(task)
         langfuse_version = getattr(prompt, "version", None)
-        if getattr(prompt, "is_fallback", False):
-            reason: str | None = "sdk_fallback"
-        else:
-            reason = check_langfuse_prompt(
-                task, getattr(prompt, "prompt", None), getattr(prompt, "config", None)
-            )
-        if reason is None:
-            digest = hashlib.sha256(prompt.prompt.encode()).hexdigest()
-            if self.seen.setdefault(prompt.config["version"], digest) != digest:
-                reason = "version_reused"
+        try:
+            reason = self._reason_to_refuse(task, prompt)
+        except Exception as exc:
+            # Whatever Langfuse returned, a check that fails is a refusal,
+            # never an error for the request.
+            reason = f"check_failed:{type(exc).__name__}"
         if reason:
             logger.warning(
                 "langfuse prompt rejected, using the code copy task=%s langfuse_version=%s "
@@ -155,3 +153,15 @@ class PromptSource:
             client=prompt,
             langfuse_version=langfuse_version if isinstance(langfuse_version, int) else None,
         )
+
+    def _reason_to_refuse(self, task: Task, prompt: Any) -> str | None:
+        if getattr(prompt, "is_fallback", False):
+            return "sdk_fallback"
+        reason = check_langfuse_prompt(
+            task, getattr(prompt, "prompt", None), getattr(prompt, "config", None)
+        )
+        if reason is None:
+            digest = hashlib.sha256(prompt.prompt.encode()).hexdigest()
+            if self.seen.setdefault(prompt.config["version"], digest) != digest:
+                return "version_reused"
+        return reason

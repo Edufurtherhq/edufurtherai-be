@@ -91,6 +91,9 @@ def test_the_code_copy_passes_with_its_own_version():
         # A version older than the code copy's is retired.
         (GOOD, {"version": "bio_draft-v1"}, "retired_version"),
         (GOOD, {"version": "bio_draft-v0"}, "retired_version"),
+        # Past Python's int() digit limit: refused, never raised.
+        (GOOD, {"version": "bio_draft-v" + "9" * 5000}, "bad_version"),
+        (GOOD, {"version": "bio_draft-v1234567890"}, "bad_version"),
     ],
 )
 def test_hostile_or_unsafe_prompts_are_refused(text, config, reason):
@@ -187,3 +190,18 @@ def test_a_slow_langfuse_falls_back_within_the_timeout(enabled, monkeypatch, cap
     assert resolved.source == CODE
     assert waited < 2
     assert "TimeoutError" in caplog.text
+
+
+def test_a_check_that_raises_is_a_refusal_not_an_error(enabled, caplog):
+    class Exploding:
+        is_fallback = False
+        version = 3
+
+        @property
+        def prompt(self):
+            raise RuntimeError("bad object")
+
+    with caplog.at_level(logging.WARNING):
+        resolved = _resolve(Client(Exploding()))
+    assert resolved.source == CODE
+    assert "reason=check_failed:RuntimeError" in caplog.text
