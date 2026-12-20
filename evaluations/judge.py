@@ -11,8 +11,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.domain.ai_router import POLICIES, Task
+
 JUDGE_VERSION = "bio_draft_judge-v1"
-JUDGE_MAX_TOKENS = 400
+#: The judge's thinking counts toward this limit too (Claude models think by
+#: default), so it gets the task's own output ceiling, which is also the
+#: ceiling its spend is charged against. 400 tokens cut replies off mid-JSON.
+#: Thinking is on by default for Claude Haiku 5.5 and counts toward max_tokens:
+#: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5
+JUDGE_MAX_TOKENS = POLICIES[Task.BIO_DRAFT].max_output_tokens
 RATINGS = ("faithful", "voice", "useful", "overall")
 
 JUDGE_PROMPT = (
