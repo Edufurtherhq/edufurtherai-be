@@ -16,6 +16,22 @@ jobs:
   test:
     name: Lint and test
     runs-on: ubuntu-latest
+    services:
+      # For the Postgres store tests only. The main test step runs without
+      # DATABASE_URL, so the app uses the in-memory store there.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: router
+          POSTGRES_PASSWORD: router
+          POSTGRES_DB: router
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U router"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -45,3 +61,11 @@ jobs:
       # the local run and CI enforce the same number.
       - name: Test
         run: uv run pytest --cov --cov-report=term
+
+      # Migrations, then the tests that pin PostgresStore to MemoryStore.
+      - name: Postgres store tests
+        env:
+          DATABASE_URL: postgresql+asyncpg://router:router@localhost:5432/router
+        run: |
+          uv run alembic upgrade head
+          uv run pytest tests/test_postgres_store.py tests/test_budget_stores.py -p no:cacheprovider

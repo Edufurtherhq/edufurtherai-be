@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import uuid4
@@ -21,6 +22,7 @@ from app.domain.ai_router import (
     source_data_bytes,
     validate_candidate,
 )
+from app.domain.budget import blocked_by, caps_for, charge, crossings, missing_guardrails
 from app.infra.database import create_database
 from app.infra.log import configure_logging
 from app.infra.observability import LangfuseTracer
@@ -32,6 +34,12 @@ bearer_scheme = HTTPBearer(auto_error=False)
 engine: AsyncEngine | None
 store: MemoryStore | PostgresStore
 configure_logging(settings)
+logger = logging.getLogger(__name__)
+if settings.environment == "production" and (missing := missing_guardrails(settings)):
+    # Every spend guardrail is explicit in production: a default is never
+    # relied on. Names only; the values are not secret, but they are not
+    # needed to fix this either.
+    raise RuntimeError("production needs explicit spend guardrails: " + ", ".join(missing))
 if settings.database_url.get_secret_value():
     engine, sessions = create_database(settings.database_url.get_secret_value())
     store = PostgresStore(sessions)
@@ -247,9 +255,22 @@ async def execute(
         policy_version=settings.model_policy_version,
     )
     response: dict[str, Any]
-    if await store.budget_exhausted(
-        body.product_id, body.task.value, settings.budget_for(body.product_id, body.task.value)
-    ):
+    caps = caps_for(settings, body.product_id, body.task.value)
+
+    async def over_budget() -> bool:
+        scope = blocked_by(
+            await store.spend(body.product_id, body.task.value, datetime.now(UTC)), caps
+        )
+        if scope:
+            logger.info(
+                "budget blocked call scope=%s product=%s task=%s",
+                scope,
+                body.product_id,
+                body.task.value,
+            )
+        return scope is not None
+
+    if await over_budget():
         response = {
             "request_id": request_id,
             "status": TerminalStatus.BUDGET_EXHAUSTED,
@@ -266,6 +287,10 @@ async def execute(
         for attempt, model in enumerate(ordered_models(body.task.value), start=1):
             if not model:
                 continue
+            # Checked again before a fallback: the attempt before it spent.
+            if attempt > 1 and await over_budget():
+                status = TerminalStatus.BUDGET_EXHAUSTED
+                break
             generation = trace.start_generation(model, attempt)
             try:
                 result = await provider.complete(
@@ -276,6 +301,23 @@ async def execute(
                 )
                 if isinstance(result, CompletionResult):
                     output = result.output
+                    cost, estimated = charge(
+                        result.estimated_cost_usd,
+                        result.input_tokens,
+                        result.output_tokens,
+                        # A payload's byte count is at least its token count.
+                        input_ceiling=source_data_bytes(body.source_data),
+                        output_ceiling=policy.max_output_tokens,
+                    )
+                    if estimated:
+                        logger.warning(
+                            "call had no price, charged at the highest rate model=%s "
+                            "task=%s charged_usd=%.6f",
+                            model,
+                            body.task.value,
+                            cost,
+                        )
+                    recorded_at = datetime.now(UTC)
                     await store.record_usage(
                         {
                             "request_id": request_id,
@@ -285,11 +327,24 @@ async def execute(
                             "model": model,
                             "input_tokens": result.input_tokens,
                             "output_tokens": result.output_tokens,
-                            "estimated_cost_usd": result.estimated_cost_usd or 0,
+                            "estimated_cost_usd": cost,
                             "attempts": attempt,
-                            "budget_usd": settings.budget_for(body.product_id, body.task.value),
-                        }
+                            "budget_usd": caps.task_day,
+                        },
+                        recorded_at,
                     )
+                    spent = await store.spend(body.product_id, body.task.value, recorded_at)
+                    for crossing in crossings(spent, cost, caps):
+                        logger.warning(
+                            "budget threshold crossed scope=%s product=%s task=%s "
+                            "threshold=%d%% spent_usd=%.4f cap_usd=%.2f",
+                            crossing.scope,
+                            body.product_id,
+                            body.task.value,
+                            round(crossing.threshold * 100),
+                            crossing.spent,
+                            crossing.cap,
+                        )
                 else:
                     output = result
                 usage: dict[str, Any] = (

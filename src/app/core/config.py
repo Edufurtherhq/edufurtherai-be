@@ -1,3 +1,4 @@
+import math
 from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr, field_validator
@@ -46,8 +47,14 @@ class Settings(BaseSettings):
     provider_keys: dict[str, SecretStr] = Field(default_factory=dict)
     routing_policy: dict[str, TaskRoutingPolicy] = Field(default_factory=dict)
     model_policy_version: str = "ai-policy-v1"
-    daily_budget_usd: float = 25.0
+    #: Daily cap for a product and task with no PRODUCT_TASK_BUDGETS entry.
+    #: Production refuses to start unless every task has its own entry.
+    daily_budget_usd: float = Field(default=25.0, ge=0)
     product_task_budgets: dict[str, float] = Field(default_factory=dict)
+    #: Monthly caps, UTC months. Unset means no cap outside production;
+    #: production refuses to start without them (domain/budget.py).
+    router_monthly_budget_usd: float | None = Field(default=None, ge=0)
+    product_monthly_budgets: dict[str, float] = Field(default_factory=dict)
     product_task_rate_limits: dict[str, int] = Field(default_factory=dict)
     langfuse_enabled: bool = False
     langfuse_public_key: str = ""
@@ -55,6 +62,14 @@ class Settings(BaseSettings):
     langfuse_host: str = "https://cloud.langfuse.com"
     database_url: SecretStr = SecretStr("")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+    @field_validator("product_task_budgets", "product_monthly_budgets")
+    @classmethod
+    def validate_budgets(cls, budgets: dict[str, float]) -> dict[str, float]:
+        for name, value in budgets.items():
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"budget {name} must be a finite, non-negative amount")
+        return budgets
 
     @field_validator("log_level", mode="before")
     @classmethod
