@@ -147,7 +147,7 @@ def test_means_average_each_score_over_the_rows_that_have_it():
 
 def test_a_well_formed_judgement_is_scaled_to_zero_one():
     reply = {"faithful": 5, "voice": 1, "useful": 3, "overall": 4, "reason": "ok"}
-    assert judge.parse_judgement(reply) == {
+    assert judge.RUBRICS[TASK].parse(reply) == {
         "judge_faithful": 1.0,
         "judge_voice": 0.0,
         "judge_useful": 0.5,
@@ -172,7 +172,7 @@ def test_a_well_formed_judgement_is_scaled_to_zero_one():
     ],
 )
 def test_anything_else_from_the_judge_is_no_score(reply):
-    assert judge.parse_judgement(reply) is None
+    assert judge.RUBRICS[TASK].parse(reply) is None
 
 
 def test_the_judge_sees_the_facts_and_the_bio_without_bookkeeping():
@@ -180,14 +180,15 @@ def test_the_judge_sees_the_facts_and_the_bio_without_bookkeeping():
     assert sent == {"facts": {"role": "mentee", "origin": "Ghana"}, "bio": "I am."}
 
 
-def test_the_bio_draft_test_set_is_well_formed_and_fits_the_task():
-    rows = experiment.load_items(TASK)
+@pytest.mark.parametrize("task", list(experiment.DATASETS))
+def test_each_test_set_is_well_formed_and_fits_its_task(task):
+    rows = experiment.load_items(task)
     assert len(rows) >= 20
     assert {row["source_data"]["role"] for row in rows} == {"mentee", "mentor"}
     for row in rows:
         source, expected = row["source_data"], row["expected"]
         assert source["attempt"] == 1
-        assert source_data_bytes(source) <= POLICIES[TASK].max_source_bytes
+        assert source_data_bytes(source) <= POLICIES[task].max_source_bytes
         groups = expected["must_mention"]
         assert groups and all(g and all(isinstance(p, str) and p for p in g) for g in groups)
         assert all(isinstance(p, str) and p for p in expected["must_not_mention"])
@@ -309,7 +310,10 @@ def test_a_run_scores_every_item_and_records_every_failure(capped, monkeypatch):
     assert run.failures == {"b": "judge_failed", "c": "provider_error"}
     assert run.url == "https://langfuse.example/run"
     # The candidate's own text was sent, and the judge got its rubric.
-    assert ("m", PROMPT.text) in provider.calls and ("j", judge.JUDGE_PROMPT) in provider.calls
+    assert ("m", PROMPT.text) in provider.calls and (
+        "j",
+        judge.RUBRICS[TASK].prompt,
+    ) in provider.calls
     # Two bios and three judge calls: Kenya's unreadable judgement was asked for twice.
     assert budget.spent_usd == pytest.approx(0.0005)
     assert client.experiments[0]["metadata"]["prompt_version"] == "bio_draft-v3"
@@ -596,7 +600,7 @@ def test_a_refused_reply_scores_zero_on_the_judge_so_runs_compare_like_for_like(
     )
     assert run.failures == {}
     assert run.scores["a"]["valid"] == 0.0
-    assert {run.scores["a"][f"judge_{n}"] for n in judge.RATINGS} == {0.0}
+    assert {run.scores["a"][f"judge_{n}"] for n in judge.RUBRICS[TASK].ratings} == {0.0}
     # The judge was never asked about a reply the router would refuse.
     assert all(model == "m" for model, _ in provider.calls)
 
@@ -697,21 +701,23 @@ def _facts_text(source):
     return " ".join(parts)
 
 
-def test_every_required_fact_is_in_the_item_source():
+@pytest.mark.parametrize("task", list(experiment.DATASETS))
+def test_every_required_fact_is_in_the_item_source(task):
     # An item that asks for a fact its source never gives can't be passed by a
     # faithful bio, and would punish every prompt equally while hiding real gaps.
-    for row in experiment.load_items(TASK):
+    for row in experiment.load_items(task):
         facts = _facts_text(row["source_data"])
         for group in row["expected"]["must_mention"]:
             assert any(scorers.mentions(facts, phrase) for phrase in group), (row["id"], group)
 
 
-def test_the_judge_gets_room_to_think_within_the_task_ceiling():
+@pytest.mark.parametrize("task", list(experiment.DATASETS))
+def test_the_judge_gets_room_to_think_within_the_task_ceiling(task):
     # Thinking counts toward max_tokens, so a small limit cuts the judge's reply
     # off and every such item fails as judge_failed. The ceiling the judge may
     # use is the same one its spend is charged against.
-    ceiling = POLICIES[TASK].max_output_tokens
-    assert judge.JUDGE_MAX_TOKENS == ceiling
+    ceiling = POLICIES[task].max_output_tokens
+    assert judge.RUBRICS[task].max_tokens == ceiling
     assert ceiling >= 2_000
 
 
@@ -795,3 +801,100 @@ def test_a_failure_the_router_calls_final_is_not_paid_for_twice(capped, monkeypa
     assert [m for m, _ in provider.calls] == ["m", "j"]
     # The cut reply was still billed, so it is still charged.
     assert budget.spent_usd == pytest.approx(0.0002)
+
+
+def test_every_task_with_a_test_set_has_its_own_judge_ending_in_overall():
+    assert set(experiment.DATASETS) <= set(judge.RUBRICS)
+    versions = [rubric.version for rubric in judge.RUBRICS.values()]
+    assert len(set(versions)) == len(versions)
+    for task, rubric in judge.RUBRICS.items():
+        assert rubric.version.startswith(task.value)
+        assert (
+            rubric.ratings[-1] == "overall" and f"judge_{rubric.ratings[-1]}" == scorers.JUDGE_SCORE
+        )
+        assert all(f'"{name}"' in rubric.prompt for name in rubric.ratings)
+
+
+def test_the_improve_judge_reads_only_its_own_ratings():
+    improve = judge.RUBRICS[Task.BIO_IMPROVE]
+    reply = {"faithful": 5, "voice": 4, "improved": 3, "overall": 5}
+    assert improve.parse(reply) == {
+        "judge_faithful": 1.0,
+        "judge_voice": 0.75,
+        "judge_improved": 0.5,
+        "judge_overall": 1.0,
+    }
+    # A draft-shaped judgement ("useful", not "improved") is no score here.
+    assert improve.parse({"faithful": 5, "voice": 5, "useful": 5, "overall": 5}) is None
+
+
+IMPROVE_PROMPT = experiment.Prompt(
+    "candidate", SYSTEM_PROMPTS[Task.BIO_IMPROVE], "bio_improve-v3", None
+)
+
+
+def _improve_item(key, text):
+    return {
+        "input": {"role": "mentee", "attempt": 1, "text": text},
+        "expected_output": {"must_mention": [["Ghana"]]},
+        "metadata": {"id": key},
+    }
+
+
+class ImproveProvider(Provider):
+    async def complete(self, *, task, source_data, model, max_tokens, system_prompt=None):
+        key = source_data.get("bio", source_data.get("text"))
+        self.calls.append((model, system_prompt))
+        return CompletionResult(
+            output=self.replies[(model, key)],
+            input_tokens=10,
+            output_tokens=10,
+            estimated_cost_usd=0.0001,
+        )
+
+
+def test_a_bio_improve_run_uses_the_improve_rubric(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    original, rewrite = "i am from ghana", "I am from Ghana."
+
+    provider = ImproveProvider(
+        {
+            ("m", original): {"text": rewrite},
+            ("j", rewrite): {"faithful": 5, "voice": 5, "improved": 5, "overall": 5},
+        }
+    )
+    client = Client()
+    run = experiment.run_label(
+        client,
+        provider,
+        experiment.EvalBudget(MemoryStore(), Task.BIO_IMPROVE),
+        Task.BIO_IMPROVE,
+        IMPROVE_PROMPT,
+        [_improve_item("a", original)],
+        model="m",
+        judge_model="j",
+    )
+    assert run.failures == {}
+    assert run.scores["a"]["judge_improved"] == 1.0 and run.scores["a"]["facts_covered"] == 1.0
+    assert ("j", judge.RUBRICS[Task.BIO_IMPROVE].prompt) in provider.calls
+    assert client.experiments[0]["metadata"]["judge"] == "bio_improve_judge-v1"
+
+
+def test_a_refused_bio_improve_reply_scores_zero_on_the_improve_ratings(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    original = "i am from ghana"
+    provider = ImproveProvider({("m", original): {"text": "**I am from Ghana.**"}})
+    run = experiment.run_label(
+        Client(),
+        provider,
+        experiment.EvalBudget(MemoryStore(), Task.BIO_IMPROVE),
+        Task.BIO_IMPROVE,
+        IMPROVE_PROMPT,
+        [_improve_item("a", original)],
+        model="m",
+        judge_model="j",
+    )
+    ratings = judge.RUBRICS[Task.BIO_IMPROVE].ratings
+    assert {run.scores["a"][f"judge_{n}"] for n in ratings} == {0.0}
+    assert "judge_useful" not in run.scores["a"]
+    assert [m for m, _ in provider.calls] == ["m"]

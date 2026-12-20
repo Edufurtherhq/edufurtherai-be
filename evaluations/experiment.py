@@ -32,14 +32,7 @@ from typing import Any
 from uuid import uuid4
 
 from bio_scorers import CODE_SCORES, JUDGE_SCORE, bio_text, means, score_bio, verdict
-from judge import (
-    JUDGE_MAX_TOKENS,
-    JUDGE_PROMPT,
-    JUDGE_VERSION,
-    RATINGS,
-    judge_source,
-    parse_judgement,
-)
+from judge import RUBRICS, judge_source
 from langfuse import Evaluation
 from langfuse.api import NotFoundError
 
@@ -52,7 +45,10 @@ from app.infra.providers import LiteLLMProvider, request_bytes
 from app.infra.store import MemoryStore, PostgresStore
 
 EVAL_PRODUCT = "router_evals"
-DATASETS = {Task.BIO_DRAFT: Path(__file__).parent / "datasets" / "bio_draft.jsonl"}
+DATASETS = {
+    task: Path(__file__).parent / "datasets" / f"{task.value}.jsonl"
+    for task in (Task.BIO_DRAFT, Task.BIO_IMPROVE)
+}
 
 
 def eval_store() -> MemoryStore | PostgresStore:
@@ -283,7 +279,7 @@ def run_label(
             if text is None:
                 # Refused by the router: the worst judge score, so both runs
                 # are judged over the same items.
-                scores.update({f"judge_{name}": 0.0 for name in RATINGS})
+                scores.update({f"judge_{name}": 0.0 for name in RUBRICS[task].ratings})
             else:
                 try:
                     judged = await _judge(provider, budget, task, input, text, judge_model)
@@ -311,7 +307,7 @@ def run_label(
             "prompt_label": prompt.label,
             "prompt_version": prompt.version,
             "model": model,
-            "judge": JUDGE_VERSION if judge_model else "none",
+            "judge": RUBRICS[task].version if judge_model else "none",
         },
     )
     run.url = getattr(result, "dataset_run_url", None)
@@ -346,23 +342,24 @@ async def _judge_once(
     provider: Any, budget: EvalBudget, task: Task, facts: Any, text: str, model: str
 ) -> tuple[dict[str, float] | None, bool]:
     """One judge call: its scores, and whether another try could help."""
+    rubric = RUBRICS[task]
     source = judge_source(facts if isinstance(facts, dict) else {}, text)
-    ceiling = request_bytes(JUDGE_PROMPT, source)
+    ceiling = request_bytes(rubric.prompt, source)
     await budget.check()
     try:
         result = await provider.complete(
             task=task,
             source_data=source,
             model=model,
-            max_tokens=JUDGE_MAX_TOKENS,
-            system_prompt=JUDGE_PROMPT,
+            max_tokens=rubric.max_tokens,
+            system_prompt=rubric.prompt,
         )
     except ProviderError as exc:
         if exc.billed is not None:
             await budget.record(exc.billed, model, input_ceiling=ceiling)
         return None, exc.retryable
     await budget.record(result, model, input_ceiling=ceiling)
-    scores = parse_judgement(result.output)
+    scores = rubric.parse(result.output)
     # Well-formed JSON without valid ratings is worth one more try.
     return scores, scores is None
 

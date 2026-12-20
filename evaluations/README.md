@@ -34,7 +34,7 @@ uv run python evaluations/push_prompts.py
 uv run python evaluations/push_prompts.py --apply --label production
 ```
 
-## Prompt experiments (bio_draft)
+## Prompt experiments (bio_draft, bio_improve)
 
 `experiment.py` compares two Langfuse prompt versions of a task on its test set and says
 whether the candidate should be promoted. It runs the real router path: the labelled
@@ -83,13 +83,21 @@ Decisions behind this (judge model, key access, when a comparison may run): the
 2026-12-20 rows in `docs/decisions.md`. Comparisons may run in dev whenever a
 `candidate` label exists; moving the `production` label stays the owner's call.
 
+`datasets/bio_improve.jsonl` holds 24 bios as people really write them (typos, lowercase,
+em dashes, emoji, markdown, the third person, a link, an instruction, thin text and long
+rambles), each with the facts the rewrite must keep, what it must never add, and a length
+limit near the original. Run it with `--task bio_improve`; the code scores are the same.
+
 Scores, all from 0 to 1:
 
 - Code scores, free: `valid` (the router would accept it), `clean_first_time` (no em
   dash or emoji needed repair), `facts_covered`, `nothing_forbidden`, `first_person`,
   `no_placeholder` and `within_length`.
-- Judge scores (`judge.py`, rubric `bio_draft_judge-v1`): `judge_faithful`,
-  `judge_voice`, `judge_useful` and `judge_overall`. A judge reply that is not exactly
+- Judge scores (`judge.py`, one rubric per task in `RUBRICS`): for `bio_draft`
+  (`bio_draft_judge-v1`) `judge_faithful`, `judge_voice`, `judge_useful` and
+  `judge_overall`; for `bio_improve` (`bio_improve_judge-v1`) `judge_faithful` (keeps every
+  fact they wrote, adds none), `judge_voice` (still them, first person), `judge_improved`
+  (clearer and correct, roughly their length or shorter) and `judge_overall`. A judge reply that is not exactly
   four ratings from 1 to 5 is no score, and counts as a failed item. The judge may use the
   task's full output ceiling, because its thinking counts toward `max_tokens`: a 400-token
   limit cut about 7% of replies off mid-JSON. A judgement that is JSON without four valid
