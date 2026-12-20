@@ -17,8 +17,11 @@ import re
 import sys
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import quote
 
 import structlog
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 from app.core.config import Settings
 
@@ -79,9 +82,15 @@ def _secret_values(settings: Settings) -> tuple[str, ...]:
     values = [secret.get_secret_value() for secret in settings.provider_keys.values()]
     values.append(settings.langfuse_secret_key.get_secret_value())
     url = settings.database_url.get_secret_value()
-    match = re.search(r"://[^:/\s@]*:([^@\s/]+)@", url)
-    if match:
-        values.append(match.group(1))
+    if url:
+        # The same parser the database layer uses, so a password holding "@"
+        # or ":" is found whole. Both forms: a log may quote either.
+        try:
+            password = make_url(url).password
+        except ArgumentError:
+            password = None
+        if password:
+            values += [str(password), quote(str(password), safe="")]
     # Longest first, so a key that contains another is masked whole. Short
     # values are left to the patterns: masking "a" would mask every word.
     return tuple(sorted({v for v in values if len(v) >= 8}, key=len, reverse=True))
@@ -119,7 +128,11 @@ def scrub(value: Any) -> Any:
         return type(value)(scrub(item) for item in value)
     if isinstance(value, set | frozenset):
         return [scrub(item) for item in value]
-    return value
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    # Anything else (an exception, a model, a custom object) would be written
+    # by the renderer as its repr, after this scrub. Scrub that text instead.
+    return scrub_text(repr(value))
 
 
 def _redact(_logger: Any, _name: str, event_dict: Any) -> Any:

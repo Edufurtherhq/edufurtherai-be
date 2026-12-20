@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
 
+from app.core.errors import exception_summary
+
 logger = logging.getLogger(__name__)
 
 
@@ -284,8 +286,8 @@ def normalize_output(task: Task, output: Any) -> Any:
         return output
     try:
         return normalizer(output)
-    except Exception:  # pragma: no cover - defence in depth
-        logger.warning("normalizer raised for task=%s", task, exc_info=True)
+    except Exception as exc:  # pragma: no cover - defence in depth
+        logger.warning("normalizer raised for task=%s error=%s", task, exception_summary(exc))
         return output
 
 
@@ -319,12 +321,12 @@ def validate_candidate(task: Task, output: Any) -> bool:
         return False
     try:
         return validator(output)
-    except Exception:  # pragma: no cover - defence in depth
+    except Exception as exc:  # pragma: no cover - defence in depth
         # A validator is fed raw model output, so it must treat any shape as
         # possible. If one still raises, the answer is "this is not the
         # declared shape", not a 500 - and crucially not an exception
         # escaping into the execute loop, where it would leave the
         # idempotency key claimed with no stored response and every retry
         # of that key answering 409 REQUEST_IN_PROGRESS forever.
-        logger.warning("validator raised for task=%s", task, exc_info=True)
+        logger.warning("validator raised for task=%s error=%s", task, exception_summary(exc))
         return False

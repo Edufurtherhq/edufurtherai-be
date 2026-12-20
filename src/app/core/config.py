@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -52,7 +54,14 @@ class Settings(BaseSettings):
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_host: str = "https://cloud.langfuse.com"
     database_url: SecretStr = SecretStr("")
-    log_level: str = "INFO"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def normalize_log_level(cls, value: object) -> object:
+        # "info" and "Info" mean INFO; anything else fails at settings load
+        # with a clear message instead of a ValueError deep in logging.
+        return value.strip().upper() if isinstance(value, str) else value
 
     def budget_for(self, product_id: str, task: str) -> float:
         return self.product_task_budgets.get(f"{product_id}:{task}", self.daily_budget_usd)
