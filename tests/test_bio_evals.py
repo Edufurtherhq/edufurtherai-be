@@ -238,6 +238,9 @@ class Provider:
     async def complete(self, *, task, source_data, model, max_tokens, system_prompt=None):
         self.calls.append((model, system_prompt))
         reply = self.replies[(model, source_data.get("bio", source_data.get("origin")))]
+        if isinstance(reply, list):
+            # A sequence: one reply per call, in order.
+            reply = reply.pop(0)
         if isinstance(reply, Exception):
             raise reply
         return CompletionResult(
@@ -307,7 +310,8 @@ def test_a_run_scores_every_item_and_records_every_failure(capped, monkeypatch):
     assert run.url == "https://langfuse.example/run"
     # The candidate's own text was sent, and the judge got its rubric.
     assert ("m", PROMPT.text) in provider.calls and ("j", judge.JUDGE_PROMPT) in provider.calls
-    assert budget.spent_usd == pytest.approx(0.0004)
+    # Two bios and three judge calls: Kenya's unreadable judgement was asked for twice.
+    assert budget.spent_usd == pytest.approx(0.0005)
     assert client.experiments[0]["metadata"]["prompt_version"] == "bio_draft-v3"
 
 
@@ -709,3 +713,85 @@ def test_the_judge_gets_room_to_think_within_the_task_ceiling():
     ceiling = POLICIES[TASK].max_output_tokens
     assert judge.JUDGE_MAX_TOKENS == ceiling
     assert ceiling >= 2_000
+
+
+def test_an_unreadable_judgement_is_asked_for_once_more_and_each_try_is_charged(
+    capped, monkeypatch
+):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    ghana = "I am from Ghana."
+    provider = Provider(
+        {
+            ("m", "Ghana"): {"text": ghana},
+            ("j", ghana): [ProviderError("provider_transient", retryable=True), GOOD_JUDGE],
+        }
+    )
+    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    run = experiment.run_label(
+        Client(), provider, budget, TASK, PROMPT, [_item("a", "Ghana")], model="m", judge_model="j"
+    )
+    assert run.failures == {}
+    assert run.scores["a"]["judge_overall"] == 1.0
+    assert [m for m, _ in provider.calls] == ["m", "j", "j"]
+
+
+def test_the_judge_is_not_asked_a_third_time(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    ghana = "I am from Ghana."
+    provider = Provider(
+        {
+            ("m", "Ghana"): {"text": ghana},
+            ("j", ghana): [{"overall": "great"}, {"overall": "great"}, GOOD_JUDGE],
+        }
+    )
+    run = experiment.run_label(
+        Client(),
+        provider,
+        experiment.EvalBudget(MemoryStore(), TASK),
+        TASK,
+        PROMPT,
+        [_item("a", "Ghana")],
+        model="m",
+        judge_model="j",
+    )
+    assert run.failures == {"a": "judge_failed"}
+    assert [m for m, _ in provider.calls] == ["m", "j", "j"]
+
+
+def test_a_budget_stop_ends_judging_and_is_reported_as_one(capped, monkeypatch):
+    # The cap is one bio's cost: the bio runs, then the judge is refused. Nothing
+    # past the cap is tried, and the item says the cap stopped it.
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 0.0001})
+    ghana = "I am from Ghana."
+    provider = Provider({("m", "Ghana"): {"text": ghana}, ("j", ghana): GOOD_JUDGE})
+    run = experiment.run_label(
+        Client(),
+        provider,
+        experiment.EvalBudget(MemoryStore(), TASK),
+        TASK,
+        PROMPT,
+        [_item("a", "Ghana")],
+        model="m",
+        judge_model="j",
+    )
+    assert run.failures["a"].startswith("budget:")
+    assert [m for m, _ in provider.calls] == ["m"]
+    assert run.scores == {}
+
+
+def test_a_failure_the_router_calls_final_is_not_paid_for_twice(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    ghana = "I am from Ghana."
+    truncated = ProviderError("provider_output_truncated")
+    truncated.billed = CompletionResult(
+        output=None, input_tokens=10, output_tokens=10, estimated_cost_usd=0.0001
+    )
+    provider = Provider({("m", "Ghana"): {"text": ghana}, ("j", ghana): [truncated, GOOD_JUDGE]})
+    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    run = experiment.run_label(
+        Client(), provider, budget, TASK, PROMPT, [_item("a", "Ghana")], model="m", judge_model="j"
+    )
+    assert run.failures == {"a": "judge_failed"}
+    assert [m for m, _ in provider.calls] == ["m", "j"]
+    # The cut reply was still billed, so it is still charged.
+    assert budget.spent_usd == pytest.approx(0.0002)

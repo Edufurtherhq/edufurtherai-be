@@ -92,7 +92,10 @@ Scores, all from 0 to 1:
   `judge_voice`, `judge_useful` and `judge_overall`. A judge reply that is not exactly
   four ratings from 1 to 5 is no score, and counts as a failed item. The judge may use the
   task's full output ceiling, because its thinking counts toward `max_tokens`: a 400-token
-  limit cut about 7% of replies off mid-JSON.
+  limit cut about 7% of replies off mid-JSON. A judgement that is JSON without four valid
+  ratings, or a provider error the router marks retryable, is asked for once more; each
+  try is checked against the caps and charged. A cap reached ends judging for that item and
+  is reported as a budget stop.
 
 **Promotion rule:** promote only if no item failed in either run, the candidate is no worse
 on every code score, and it is better on `judge_overall`. Then move the `production`

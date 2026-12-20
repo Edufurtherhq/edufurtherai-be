@@ -284,10 +284,16 @@ def run_label(
                 # Refused by the router: the worst judge score, so both runs
                 # are judged over the same items.
                 scores.update({f"judge_{name}": 0.0 for name in RATINGS})
-            elif (judged := await _judge(provider, budget, task, input, text, judge_model)) is None:
-                run.failures[key] = "judge_failed"
             else:
-                scores.update(judged)
+                try:
+                    judged = await _judge(provider, budget, task, input, text, judge_model)
+                except BudgetStop as exc:
+                    run.failures[key] = f"budget:{exc}"
+                    return []
+                if judged is None:
+                    run.failures[key] = "judge_failed"
+                else:
+                    scores.update(judged)
         run.scores[key] = scores
         return [Evaluation(name=name, value=value) for name, value in scores.items()]
 
@@ -315,13 +321,35 @@ def run_label(
     return run
 
 
+#: A judge reply that can't be read is asked for once more, when a second try
+#: can help: well-formed JSON without four ratings from 1 to 5, or a provider
+#: error the router itself marks retryable (a timeout, a rate limit). Errors the
+#: router calls final, including a reply that is not JSON at all, follow its
+#: rule and are not retried. One stray failure would otherwise block the
+#: whole comparison. Each try is checked against the caps and charged.
+JUDGE_ATTEMPTS = 2
+
+
 async def _judge(
     provider: Any, budget: EvalBudget, task: Task, facts: Any, text: str, model: str
 ) -> dict[str, float] | None:
+    """The judge's scores, or None. A cap reached raises BudgetStop, so the
+    item reports the budget stop and nothing more is tried."""
+    for _ in range(JUDGE_ATTEMPTS):
+        scores, worth_retrying = await _judge_once(provider, budget, task, facts, text, model)
+        if scores is not None or not worth_retrying:
+            return scores
+    return None
+
+
+async def _judge_once(
+    provider: Any, budget: EvalBudget, task: Task, facts: Any, text: str, model: str
+) -> tuple[dict[str, float] | None, bool]:
+    """One judge call: its scores, and whether another try could help."""
     source = judge_source(facts if isinstance(facts, dict) else {}, text)
     ceiling = request_bytes(JUDGE_PROMPT, source)
+    await budget.check()
     try:
-        await budget.check()
         result = await provider.complete(
             task=task,
             source_data=source,
@@ -329,17 +357,14 @@ async def _judge(
             max_tokens=JUDGE_MAX_TOKENS,
             system_prompt=JUDGE_PROMPT,
         )
-        await budget.record(result, model, input_ceiling=ceiling)
-    except BudgetStop:
-        return None
     except ProviderError as exc:
         if exc.billed is not None:
-            try:
-                await budget.record(exc.billed, model, input_ceiling=ceiling)
-            except BudgetStop:
-                pass
-        return None
-    return parse_judgement(result.output)
+            await budget.record(exc.billed, model, input_ceiling=ceiling)
+        return None, exc.retryable
+    await budget.record(result, model, input_ceiling=ceiling)
+    scores = parse_judgement(result.output)
+    # Well-formed JSON without valid ratings is worth one more try.
+    return scores, scores is None
 
 
 def report(
