@@ -322,8 +322,10 @@ def run_label(
 
 
 #: A judge reply that can't be read is asked for once more, when a second try
-#: can help: a complete reply in the wrong shape, or a provider error the
-#: router itself marks retryable. One stray failure would otherwise block the
+#: can help: well-formed JSON without four ratings from 1 to 5, or a provider
+#: error the router itself marks retryable (a timeout, a rate limit). Errors the
+#: router calls final, including a reply that is not JSON at all, follow its
+#: rule and are not retried. One stray failure would otherwise block the
 #: whole comparison. Each try is checked against the caps and charged.
 JUDGE_ATTEMPTS = 2
 
@@ -361,7 +363,7 @@ async def _judge_once(
         return None, exc.retryable
     await budget.record(result, model, input_ceiling=ceiling)
     scores = parse_judgement(result.output)
-    # A complete reply in the wrong shape is worth one more try.
+    # Well-formed JSON without valid ratings is worth one more try.
     return scores, scores is None
 
 
