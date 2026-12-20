@@ -62,6 +62,23 @@ It needs the Langfuse keys, the provider key and model the router uses, `EVAL_JU
 refuses to run without one). Set `DATABASE_URL` to the router's database so the cap holds
 across runs; without it spend is forgotten when the run ends.
 
+### Running against dev
+
+The keys never leave Railway: `railway run --service edufurtherai-be --environment
+development -- <command>` passes the dev service's variables to that one process, and
+nothing is written to disk. The dev service does not carry the eval settings, so set them
+inside the process, never on the command line: in a small wrapper script that sets
+`PYTHONPATH=src`, `EVAL_JUDGE_MODEL=anthropic/claude-haiku-5-5` and
+`PRODUCT_MONTHLY_BUDGETS={"router_evals":5}`, then runs `compare`.
+
+The wrapper must replace every environment value in the output with a mask before printing
+it. Never run `env`, `printenv` or `set` under `railway run`: with real keys loaded, a
+quoting slip that leaves `env` without a command prints every secret.
+
+Decisions behind this (judge model, key access, when a comparison may run): the
+2026-12-20 rows in `docs/decisions.md`. Comparisons may run in dev whenever a
+`candidate` label exists; moving the `production` label stays the owner's call.
+
 Scores, all from 0 to 1:
 
 - Code scores, free: `valid` (the router would accept it), `clean_first_time` (no em
