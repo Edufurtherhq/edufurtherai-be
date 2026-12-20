@@ -2,10 +2,11 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -145,9 +146,9 @@ class PostgresStore:
                     )
         except IntegrityError as exc:
             # A concurrent claimant won the unique-key race; read its outcome.
-            existing = await self.get(product, key)
-            if existing:
-                return existing
+            winner = await self.get(product, key)
+            if winner:
+                return winner
             if "uq_ai_requests_request_id" in str(exc.orig):
                 raise RequestIdConflict from exc
             raise
@@ -195,7 +196,7 @@ class PostgresStore:
                     .values(issuer=issuer, jti=jti, expires_at=expires_at)
                     .on_conflict_do_nothing(constraint="uq_service_jti_replay_issuer_jti")
                 )
-                return result.rowcount == 1
+                return cast(CursorResult[Any], result).rowcount == 1
 
     async def record_usage(self, usage: dict[str, Any]) -> None:
         async with self.sessions() as session:

@@ -7,7 +7,7 @@ dependencies = [
   "fastapi[standard]>=0.115,<1",
   "uvicorn[standard]>=0.34,<1",
   "pydantic-settings>=2.7,<3",
-  "PyJWT[crypto]>=2.10,<3",
+  "PyJWT[crypto]>=2.15,<3",
   "litellm>=1.63,<2",
   "langfuse>=3,<4",
   "SQLAlchemy[asyncio]>=2.0,<3",
@@ -17,7 +17,15 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["httpx>=0.28,<1", "pytest>=8.3,<9", "ruff>=0.11,<1", "mypy>=1.15,<2"]
+dev = [
+    "httpx>=0.28,<1",
+    "pytest>=9.0.3,<10",
+    "ruff>=0.11,<1",
+    "mypy>=1.15,<2",
+    "pytest-cov>=6,<8",
+    "bandit>=1.8,<2",
+    "pip-audit>=2.9,<3",
+]
 
 [tool.ruff]
 line-length = 100
@@ -25,6 +33,17 @@ target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.coverage.run]
+source = ["src/app"]
+
+[tool.coverage.report]
+# The floor only rises. Measured at 82% when it was set (2026-12-19).
+fail_under = 80
+show_missing = true
+
+[tool.bandit]
+exclude_dirs = ["tests", "scripts", "evaluations"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

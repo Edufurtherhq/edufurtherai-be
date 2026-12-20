@@ -21,6 +21,16 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     steps:
+      # Production migrates only from master: a branch's migration chain is not
+      # what production runs, and a migration cannot be taken back by a deploy.
+      - name: Refuse production from any ref but master
+        if: contains(inputs.environment, 'production') && github.ref != 'refs/heads/master'
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          echo "::error::Production migrations run only from master, not $REF."
+          exit 1
+
       - name: Check out repository
         uses: actions/checkout@v4
 
