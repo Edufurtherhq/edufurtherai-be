@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import logging
 import re
@@ -5,7 +6,7 @@ from typing import Any
 
 from app.core.config import settings
 from app.core.errors import exception_summary
-from app.domain.ai_router import CompletionResult, ProviderError, Task
+from app.domain.ai_router import CompletionResult, ProviderError, Task, source_data_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +153,12 @@ SYSTEM_PROMPTS = {
 }
 
 
+def request_bytes(task: Task, source_data: dict[str, Any]) -> int:
+    """Bytes of everything `complete` sends: the system prompt and the
+    payload. At least the input token count, so a ceiling for estimates."""
+    return len(SYSTEM_PROMPTS[task].encode()) + source_data_bytes(source_data)
+
+
 _JSON_FENCE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
 
 
@@ -232,18 +239,25 @@ class LiteLLMProvider:
             usage = getattr(result, "usage", None)
             hidden_params = getattr(result, "_hidden_params", {}) or {}
             cost = hidden_params.get("response_cost")
-            choice = result.choices[0]
-            return CompletionResult(
-                output=_parse_output(
-                    choice.message.content,
-                    getattr(choice, "finish_reason", None),
-                    model,
-                    task,
-                ),
+            billed = CompletionResult(
+                output=None,
                 input_tokens=getattr(usage, "prompt_tokens", None),
                 output_tokens=getattr(usage, "completion_tokens", None),
                 estimated_cost_usd=float(cost) if isinstance(cost, (int, float)) else None,
             )
+            choice = result.choices[0]
+            try:
+                output = _parse_output(
+                    choice.message.content,
+                    getattr(choice, "finish_reason", None),
+                    model,
+                    task,
+                )
+            except ProviderError as exc:
+                # Answered and billed, just unusable: the caps still count it.
+                exc.billed = billed
+                raise
+            return dataclasses.replace(billed, output=output)
         except ProviderError:
             # Already categorised - a truncated or unparseable reply is not
             # the same failure as the provider being unreachable, and

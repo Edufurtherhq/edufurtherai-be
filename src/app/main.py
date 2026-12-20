@@ -26,7 +26,7 @@ from app.domain.budget import blocked_by, caps_for, charge, crossings, missing_g
 from app.infra.database import create_database
 from app.infra.log import configure_logging
 from app.infra.observability import LangfuseTracer
-from app.infra.providers import LiteLLMProvider
+from app.infra.providers import LiteLLMProvider, request_bytes
 from app.infra.store import MemoryStore, PostgresStore, RequestIdConflict
 
 app = FastAPI(title="Edufurther AI Router", version="0.1.0")
@@ -270,6 +270,53 @@ async def execute(
             )
         return scope is not None
 
+    async def account(billed: CompletionResult, model: str, attempt: int) -> None:
+        """Count one billed call against the caps and log any threshold it
+        crossed. Called for usable and unusable replies alike."""
+        cost, estimated = charge(
+            billed.estimated_cost_usd,
+            billed.input_tokens,
+            billed.output_tokens,
+            # Bytes sent are at least the input token count.
+            input_ceiling=request_bytes(body.task, body.source_data),
+            output_ceiling=policy.max_output_tokens,
+        )
+        if estimated:
+            logger.warning(
+                "call had no price, charged at the highest rate model=%s task=%s charged_usd=%.6f",
+                model,
+                body.task.value,
+                cost,
+            )
+        recorded_at = datetime.now(UTC)
+        await store.record_usage(
+            {
+                "request_id": request_id,
+                "product_id": body.product_id,
+                "task": body.task.value,
+                "provider": model.split("/", 1)[0],
+                "model": model,
+                "input_tokens": billed.input_tokens,
+                "output_tokens": billed.output_tokens,
+                "estimated_cost_usd": cost,
+                "attempts": attempt,
+                "budget_usd": caps.task_day,
+            },
+            recorded_at,
+        )
+        spent = await store.spend(body.product_id, body.task.value, recorded_at)
+        for crossing in crossings(spent, cost, caps):
+            logger.warning(
+                "budget threshold crossed scope=%s product=%s task=%s "
+                "threshold=%d%% spent_usd=%.4f cap_usd=%.2f",
+                crossing.scope,
+                body.product_id,
+                body.task.value,
+                round(crossing.threshold * 100),
+                crossing.spent,
+                crossing.cap,
+            )
+
     if await over_budget():
         response = {
             "request_id": request_id,
@@ -301,50 +348,7 @@ async def execute(
                 )
                 if isinstance(result, CompletionResult):
                     output = result.output
-                    cost, estimated = charge(
-                        result.estimated_cost_usd,
-                        result.input_tokens,
-                        result.output_tokens,
-                        # A payload's byte count is at least its token count.
-                        input_ceiling=source_data_bytes(body.source_data),
-                        output_ceiling=policy.max_output_tokens,
-                    )
-                    if estimated:
-                        logger.warning(
-                            "call had no price, charged at the highest rate model=%s "
-                            "task=%s charged_usd=%.6f",
-                            model,
-                            body.task.value,
-                            cost,
-                        )
-                    recorded_at = datetime.now(UTC)
-                    await store.record_usage(
-                        {
-                            "request_id": request_id,
-                            "product_id": body.product_id,
-                            "task": body.task.value,
-                            "provider": model.split("/", 1)[0],
-                            "model": model,
-                            "input_tokens": result.input_tokens,
-                            "output_tokens": result.output_tokens,
-                            "estimated_cost_usd": cost,
-                            "attempts": attempt,
-                            "budget_usd": caps.task_day,
-                        },
-                        recorded_at,
-                    )
-                    spent = await store.spend(body.product_id, body.task.value, recorded_at)
-                    for crossing in crossings(spent, cost, caps):
-                        logger.warning(
-                            "budget threshold crossed scope=%s product=%s task=%s "
-                            "threshold=%d%% spent_usd=%.4f cap_usd=%.2f",
-                            crossing.scope,
-                            body.product_id,
-                            body.task.value,
-                            round(crossing.threshold * 100),
-                            crossing.spent,
-                            crossing.cap,
-                        )
+                    await account(result, model, attempt)
                 else:
                     output = result
                 usage: dict[str, Any] = (
@@ -365,6 +369,8 @@ async def execute(
                 status = TerminalStatus.REVIEW
                 generation.finish(status="review", **usage)
             except ProviderError as exc:
+                if exc.billed is not None:
+                    await account(exc.billed, model, attempt)
                 status = TerminalStatus.PROVIDER_UNAVAILABLE
                 generation.finish(status="error", error_category=exc.category)
         response = {

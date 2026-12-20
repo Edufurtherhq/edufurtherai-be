@@ -21,23 +21,23 @@ NOW = datetime(2027, 3, 15, 12, 0, tzinfo=UTC)
 
 #: (product, task, cost, when)
 RECORDS = [
-    ("edufurther_platform", "bio_draft", 0.25, NOW),
-    ("edufurther_platform", "bio_draft", 0.5, datetime(2027, 3, 15, 0, 0, tzinfo=UTC)),
+    ("pin_platform", "bio_draft", 0.25, NOW),
+    ("pin_platform", "bio_draft", 0.5, datetime(2027, 3, 15, 0, 0, tzinfo=UTC)),
     # Same month, earlier day: monthly totals only.
-    ("edufurther_platform", "bio_draft", 1.0, datetime(2027, 3, 14, 23, 59, tzinfo=UTC)),
-    ("edufurther_platform", "bio_improve", 2.0, NOW),
+    ("pin_platform", "bio_draft", 1.0, datetime(2027, 3, 14, 23, 59, tzinfo=UTC)),
+    ("pin_platform", "bio_improve", 2.0, NOW),
     # Another product: the router's month only.
-    ("edufurther_agent", "classify_source_page", 4.0, NOW),
+    ("pin_agent", "classify_source_page", 4.0, NOW),
     # Last month and next month: nothing.
-    ("edufurther_platform", "bio_draft", 8.0, datetime(2027, 2, 28, 23, 59, tzinfo=UTC)),
-    ("edufurther_platform", "bio_draft", 16.0, datetime(2027, 4, 1, 0, 0, tzinfo=UTC)),
+    ("pin_platform", "bio_draft", 8.0, datetime(2027, 2, 28, 23, 59, tzinfo=UTC)),
+    ("pin_platform", "bio_draft", 16.0, datetime(2027, 4, 1, 0, 0, tzinfo=UTC)),
 ]
 
 CASES = [
-    ("edufurther_platform", "bio_draft", Spend(0.75, 3.75, 7.75)),
-    ("edufurther_platform", "bio_improve", Spend(2.0, 3.75, 7.75)),
-    ("edufurther_agent", "classify_source_page", Spend(4.0, 4.0, 7.75)),
-    ("scholarship_finder", "scholarship_extraction", Spend(0.0, 0.0, 7.75)),
+    ("pin_platform", "bio_draft", Spend(0.75, 3.75, 7.75)),
+    ("pin_platform", "bio_improve", Spend(2.0, 3.75, 7.75)),
+    ("pin_agent", "classify_source_page", Spend(4.0, 4.0, 7.75)),
+    ("pin_finder", "scholarship_extraction", Spend(0.0, 0.0, 7.75)),
 ]
 
 
@@ -80,9 +80,24 @@ async def _postgres() -> None:
 
     engine = create_async_engine(str(DATABASE_URL))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
+    pin_products = ("pin_platform", "pin_agent", "pin_finder")
+
+    async def clean() -> None:
+        # Only this test's rows: products no caller has, and its request ids.
+        async with sessions() as session:
+            await session.execute(
+                delete(AIUsage).where(AIUsage.request_id.like("req_budget_pin_%"))
+            )
+            await session.execute(
+                delete(AIBudgetPeriod).where(AIBudgetPeriod.product_id.in_(pin_products))
+            )
+            await session.execute(
+                delete(AIRequest).where(AIRequest.request_id.like("req_budget_pin_%"))
+            )
+            await session.commit()
+
+    await clean()
     async with sessions() as session:
-        await session.execute(delete(AIUsage))
-        await session.execute(delete(AIBudgetPeriod))
         for index, (product, task, _, _) in enumerate(RECORDS):
             session.add(
                 AIRequest(
@@ -102,9 +117,5 @@ async def _postgres() -> None:
         memory = await _figures(MemoryStore())
         assert postgres == memory == [expected for _, _, expected in CASES]
     finally:
-        async with sessions() as session:
-            await session.execute(delete(AIUsage))
-            await session.execute(delete(AIBudgetPeriod))
-            await session.execute(delete(AIRequest).where(AIRequest.feature_id == "pin"))
-            await session.commit()
+        await clean()
         await engine.dispose()

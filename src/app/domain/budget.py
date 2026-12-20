@@ -131,15 +131,17 @@ def charge(
     """What to count for one call, and whether it was estimated.
 
     A real price is used as it is. With no usable price (missing, negative,
-    NaN, not a number) the call is charged at the most expensive rate in use,
-    from its token counts, or from the ceilings when a count is missing too.
+    NaN, not a number, or $0 for a call that used tokens, which is how
+    LiteLLM reports a model missing from its price map) the call is charged
+    at the most expensive rate in use, from its token counts, or from the
+    ceilings when a count is missing too.
     """
-    if isinstance(cost, int | float) and not isinstance(cost, bool):
-        value = float(cost)
-        if math.isfinite(value) and value >= 0:
-            return value, False
     tokens_in = _count(input_tokens, input_ceiling)
     tokens_out = _count(output_tokens, output_ceiling)
+    if isinstance(cost, int | float) and not isinstance(cost, bool):
+        value = float(cost)
+        if math.isfinite(value) and (value > 0 or (value == 0 and tokens_in == tokens_out == 0)):
+            return value, False
     estimate = (
         tokens_in * UNPRICED_INPUT_USD_PER_MTOK + tokens_out * UNPRICED_OUTPUT_USD_PER_MTOK
     ) / 1_000_000

@@ -1,7 +1,7 @@
 import math
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -49,11 +49,11 @@ class Settings(BaseSettings):
     model_policy_version: str = "ai-policy-v1"
     #: Daily cap for a product and task with no PRODUCT_TASK_BUDGETS entry.
     #: Production refuses to start unless every task has its own entry.
-    daily_budget_usd: float = Field(default=25.0, ge=0)
+    daily_budget_usd: float = 25.0
     product_task_budgets: dict[str, float] = Field(default_factory=dict)
     #: Monthly caps, UTC months. Unset means no cap outside production;
     #: production refuses to start without them (domain/budget.py).
-    router_monthly_budget_usd: float | None = Field(default=None, ge=0)
+    router_monthly_budget_usd: float | None = None
     product_monthly_budgets: dict[str, float] = Field(default_factory=dict)
     product_task_rate_limits: dict[str, int] = Field(default_factory=dict)
     langfuse_enabled: bool = False
@@ -63,11 +63,19 @@ class Settings(BaseSettings):
     database_url: SecretStr = SecretStr("")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
-    @field_validator("product_task_budgets", "product_monthly_budgets")
+    @field_validator(
+        "daily_budget_usd",
+        "router_monthly_budget_usd",
+        "product_task_budgets",
+        "product_monthly_budgets",
+    )
     @classmethod
-    def validate_budgets(cls, budgets: dict[str, float]) -> dict[str, float]:
-        for name, value in budgets.items():
-            if not math.isfinite(value) or value < 0:
+    def validate_budgets(cls, budgets: Any, info: ValidationInfo) -> Any:
+        # One rule for every cap: finite and not negative. An "inf" or "nan"
+        # cap would pass the production check and never block.
+        values = budgets.items() if isinstance(budgets, dict) else [(info.field_name, budgets)]
+        for name, value in values:
+            if value is not None and (not math.isfinite(value) or value < 0):
                 raise ValueError(f"budget {name} must be a finite, non-negative amount")
         return budgets
 

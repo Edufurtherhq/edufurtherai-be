@@ -78,7 +78,6 @@ def test_a_free_call_crosses_nothing():
 
 def test_charge_uses_a_real_price():
     assert charge(0.004, 10, 5, input_ceiling=100, output_ceiling=100) == (0.004, False)
-    assert charge(0, 10, 5, input_ceiling=100, output_ceiling=100) == (0.0, False)
 
 
 @pytest.mark.parametrize("cost", [None, -1.0, math.nan, math.inf, "0.004", [], {}, True])
@@ -200,3 +199,17 @@ def test_production_refuses_to_start_without_explicit_guardrails():
 def test_production_starts_when_every_guardrail_is_explicit():
     result = _import_main(ENVIRONMENT="production", ROUTER_MONTHLY_BUDGET_USD="50")
     assert result.returncode == 0, result.stderr
+
+
+def test_a_zero_price_for_a_call_that_used_tokens_is_no_price():
+    value, estimated = charge(0.0, 1_000_000, 0, input_ceiling=1, output_ceiling=1)
+    assert estimated and value == pytest.approx(2.0)
+    # A call that used nothing really is free.
+    assert charge(0.0, 0, 0, input_ceiling=1, output_ceiling=1) == (0.0, False)
+
+
+@pytest.mark.parametrize("field", ["router_monthly_budget_usd", "daily_budget_usd"])
+@pytest.mark.parametrize("value", [math.inf, math.nan])
+def test_scalar_caps_follow_the_same_finite_rule(field, value):
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, **{field: value})

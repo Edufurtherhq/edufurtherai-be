@@ -172,6 +172,9 @@ _EMOJI_RUN = re.compile(f"[{_EMOJI}](?:[{_EMOJI}]|\u200d)*")
 class ProviderError(Exception):
     def __init__(self, category: str, retryable: bool = False) -> None:
         self.category, self.retryable = category, retryable
+        #: Set when the provider answered (and billed) but the reply was
+        #: unusable, so the spend is still counted against the caps.
+        self.billed: CompletionResult | None = None
 
 
 class Provider(Protocol):

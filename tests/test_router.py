@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -5,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import ServiceCaller, TaskRoutingPolicy
-from app.domain.ai_router import CompletionResult, ProviderError
+from app.domain.ai_router import CompletionResult, ProviderError, Task
 from app.infra.observability import LangfuseTracer
 from app.main import app, provider, settings, store
 
@@ -779,3 +780,44 @@ def test_threshold_crossing_is_logged_once(monkeypatch, one_model, caplog):
     assert all("scope=product_month product=scholarship_finder" in line for line in lines)
     # The payload is never in an alert.
     assert "deadline" not in caplog.text
+
+
+def test_a_billed_reply_that_fails_to_parse_still_counts(monkeypatch, one_model):
+    calls = []
+
+    async def complete(*, task, source_data, model, max_tokens):
+        calls.append(model)
+        error = ProviderError("provider_output_invalid")
+        error.billed = CompletionResult(
+            output=None, input_tokens=10, output_tokens=5, estimated_cost_usd=1.0
+        )
+        raise error
+
+    monkeypatch.setattr(provider, "complete", complete)
+    monkeypatch.setattr(settings, "fallback_model", "anthropic/fallback")
+    monkeypatch.setattr(
+        settings, "product_task_budgets", {"scholarship_finder:scholarship_extraction": 1.0}
+    )
+    monkeypatch.setattr(settings, "router_monthly_budget_usd", None)
+
+    response = _post(TestClient(app), request("billed-invalid")).json()
+
+    assert store.usage[-1]["estimated_cost_usd"] == 1.0
+    # The spend blocked the fallback.
+    assert response["status"] == "budget_exhausted"
+    assert calls == ["openai/budget-test"]
+
+
+def test_unpriced_estimate_with_no_counts_includes_the_system_prompt(monkeypatch, one_model):
+    from app.infra.providers import SYSTEM_PROMPTS
+
+    async def complete(*, task, source_data, model, max_tokens):
+        return CompletionResult(output={"candidate": {}, "evidence": []})
+
+    monkeypatch.setattr(provider, "complete", complete)
+    _post(TestClient(app), request("unpriced-ceiling"))
+
+    prompt = len(SYSTEM_PROMPTS[Task.SCHOLARSHIP_EXTRACTION].encode())
+    payload = len(json.dumps({"excerpt": "deadline"}).encode())
+    expected = ((prompt + payload) * 2.0 + 2_000 * 10.0) / 1_000_000
+    assert store.usage[-1]["estimated_cost_usd"] == pytest.approx(expected)
