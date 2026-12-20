@@ -6,6 +6,7 @@ import jwt
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.api.errors import problem
 from app.api.schemas import ExecuteRequest, ExecuteResponse
@@ -27,6 +28,8 @@ from app.infra.store import MemoryStore, PostgresStore, RequestIdConflict
 
 app = FastAPI(title="Edufurther AI Router", version="0.1.0")
 bearer_scheme = HTTPBearer(auto_error=False)
+engine: AsyncEngine | None
+store: MemoryStore | PostgresStore
 if settings.database_url:
     engine, sessions = create_database(settings.database_url)
     store = PostgresStore(sessions)
@@ -38,7 +41,7 @@ tracer = LangfuseTracer()
 
 
 def ordered_models(task: str) -> list[str]:
-    configured_policy = settings.routing_policy.get(task, {})
+    configured_policy: Any = settings.routing_policy.get(task, {})
     configured_models = (
         configured_policy.models
         if hasattr(configured_policy, "models")
@@ -287,7 +290,7 @@ async def execute(
                     )
                 else:
                     output = result
-                usage = (
+                usage: dict[str, Any] = (
                     {
                         "input_tokens": result.input_tokens,
                         "output_tokens": result.output_tokens,

@@ -1,0 +1,110 @@
+name: Security
+
+# Adapted 2026-12-19 from the EduFurther core backend's security.yml, so both
+# services scan the same way.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    # Weekly, so newly disclosed CVEs in unchanged dependencies still surface.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sast:
+    name: Static analysis (bandit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: latest
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - run: uv sync --locked
+
+      # -c pyproject.toml, so [tool.bandit] applies in CI as it does locally.
+      - name: Bandit (medium severity and above)
+        run: uv run bandit -c pyproject.toml -r src -ll
+
+  dependencies:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: latest
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - run: uv sync --locked
+
+      # The resolved lockfile, not the installed environment: our own package is
+      # not on PyPI, and --no-emit-project leaves out only that one, so --strict
+      # keeps its meaning for every real dependency.
+      - name: Export the locked dependencies
+        run: uv export --format requirements-txt --no-emit-project --no-hashes -o requirements-audit.txt
+
+      - name: pip-audit
+        run: uv run pip-audit --strict -r requirements-audit.txt
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: a secret removed in a later commit is still exposed.
+          fetch-depth: 0
+
+      # The gitleaks CLI, not gitleaks-action, which needs a paid licence for
+      # organisation repositories. Pinned and checksum-verified, as in the core.
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        run: |
+          curl -sSfL -o gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+          rm gitleaks.tar.gz
+
+      # A pull request's own commits, the commits a push to master added, and the
+      # whole history on the weekly run. --diff-merges=first-parent, so a secret
+      # added while resolving a merge conflict is scanned too.
+      - name: gitleaks
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          range="--full-history --all"
+          if [ "$EVENT" = "pull_request" ]; then
+            range="${PR_BASE}..${PR_HEAD}"
+          elif [ "$EVENT" = "push" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            range="${PUSH_BEFORE}..${PUSH_AFTER}"
+          fi
+          echo "Scanning: ${range}"
+          ./gitleaks git --redact --verbose --exit-code 1 \
+            --log-opts="--diff-merges=first-parent ${range}" .

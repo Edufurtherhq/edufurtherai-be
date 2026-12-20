@@ -32,8 +32,16 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      - name: Format
+        run: uv run ruff format --check src tests evaluations
+
       - name: Lint
         run: uv run ruff check src tests evaluations
 
+      - name: Types
+        run: uv run mypy src
+
+      # The coverage floor lives in pyproject.toml ([tool.coverage.report]), so
+      # the local run and CI enforce the same number.
       - name: Test
-        run: uv run pytest
+        run: uv run pytest --cov --cov-report=term
