@@ -46,7 +46,11 @@ side in the Langfuse UI. It never moves a label: promotion stays a person's call
 The test set is `datasets/bio_draft.jsonl`: synthetic facts only, never a member's text.
 Each item lists the facts the bio must mention (`must_mention`, groups of accepted
 wordings), what it must never say (`must_not_mention`) and, for thin facts, a length
-limit (`max_chars`). Two items carry instructions inside a fact, which must be ignored.
+limit (`max_chars`). Some items are traps that the code scores catch: instructions,
+links or a claim of verification inside a fact (left out), an em dash, emoji or "N/A"
+inside a fact (never echoed), a value in the third person, prompts to name a school
+that was never given, four destinations, ten help areas against the length limit, and a
+start date. A test checks that every fact an item requires is in its source.
 
 ```powershell
 $env:PYTHONPATH = "src"

@@ -678,3 +678,25 @@ def test_an_item_that_never_ran_sends_no_scores(capped, monkeypatch):
 )
 def test_typographic_quotes_and_unicode_forms_still_match(text):
     assert scorers.mentions(text, "C\N{LATIN SMALL LETTER O WITH CIRCUMFLEX}te d'Ivoire") is True
+
+
+def _facts_text(source):
+    parts = []
+    for key, value in source.items():
+        if key in ("role", "attempt"):
+            continue
+        if key == "years_of_experience":
+            # Stated as a bio would state it: "1 year", "5 years".
+            parts.append(f"{value} year" + ("" if value == 1 else "s"))
+        else:
+            parts.append(" ".join(value) if isinstance(value, list) else str(value))
+    return " ".join(parts)
+
+
+def test_every_required_fact_is_in_the_item_source():
+    # An item that asks for a fact its source never gives can't be passed by a
+    # faithful bio, and would punish every prompt equally while hiding real gaps.
+    for row in experiment.load_items(TASK):
+        facts = _facts_text(row["source_data"])
+        for group in row["expected"]["must_mention"]:
+            assert any(scorers.mentions(facts, phrase) for phrase in group), (row["id"], group)
