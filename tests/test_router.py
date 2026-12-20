@@ -100,7 +100,7 @@ def test_idempotency_mismatch():
 def test_retryable_provider_error_uses_all_ordered_models(monkeypatch):
     calls = []
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         calls.append(model)
         if model == "openai/primary":
             raise ProviderError("provider_transient", retryable=True)
@@ -125,7 +125,7 @@ def test_retryable_provider_error_uses_all_ordered_models(monkeypatch):
 def test_permanent_provider_error_still_tries_next_model(monkeypatch):
     calls = []
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         calls.append(model)
         raise ProviderError("provider_error", retryable=False)
 
@@ -146,7 +146,7 @@ def test_permanent_provider_error_still_tries_next_model(monkeypatch):
 def test_retryable_errors_exhaust_ordered_models(monkeypatch):
     calls = []
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         calls.append(model)
         raise ProviderError("provider_transient", retryable=True)
 
@@ -286,7 +286,7 @@ def test_langfuse_failure_does_not_raise():
 
 
 def test_provider_usage_is_recorded(monkeypatch):
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         return CompletionResult(
             output={"candidate": {}, "evidence": []},
             input_tokens=12,
@@ -313,7 +313,7 @@ def test_provider_usage_is_recorded(monkeypatch):
 def test_product_task_budget_blocks_new_request(monkeypatch):
     calls = []
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         calls.append(model)
         return CompletionResult(output={"candidate": {}, "evidence": []}, estimated_cost_usd=0.004)
 
@@ -346,7 +346,7 @@ def test_product_task_budget_blocks_new_request(monkeypatch):
 def test_product_task_rate_limit_returns_problem(monkeypatch):
     calls = []
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         calls.append(model)
         return {"candidate": {}, "evidence": []}
 
@@ -378,7 +378,7 @@ def test_product_task_rate_limit_returns_problem(monkeypatch):
 
 
 def test_jwt_key_registry_scope_and_replay(monkeypatch):
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         return {"candidate": {}, "evidence": []}
 
     now = datetime.now(UTC)
@@ -473,7 +473,7 @@ def test_finder_task_is_not_available_to_the_agent_product():
 
 
 def test_agent_task_completes_and_reports_its_prompt_version(monkeypatch):
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         return {"page_type": "list", "reasons": [], "evidence": ["ten awards"]}
 
     monkeypatch.setattr(provider, "complete", complete)
@@ -504,7 +504,7 @@ def platform_request(task, key, source_data):
 
 
 def test_bio_task_completes_for_the_platform_and_reports_its_prompt_version(monkeypatch):
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         return {"text": "I am an engineering student in Lagos, headed for a master's."}
 
     monkeypatch.setattr(provider, "complete", complete)
@@ -539,7 +539,7 @@ def test_bio_tasks_are_not_available_to_other_products():
 
 
 def test_a_bio_with_em_dashes_and_emoji_comes_back_repaired(monkeypatch):
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         return {"text": "I moved to Leeds \u2014 and stayed \U0001f600."}
 
     monkeypatch.setattr(provider, "complete", complete)
@@ -559,7 +559,7 @@ def test_a_bio_with_em_dashes_and_emoji_comes_back_repaired(monkeypatch):
 def test_an_overlong_bio_is_never_returned_as_completed(monkeypatch):
     """The platform writes `text` straight into a 1,500-character column."""
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         return {"text": "a" * 1_501}
 
     monkeypatch.setattr(provider, "complete", complete)
@@ -580,7 +580,7 @@ def test_source_limit_is_per_task_not_global(monkeypatch):
     """A 100 KB page is too large to classify but is exactly what splitting a
     list page needs - one global ceiling could not express both."""
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         return {"candidates": [], "evidence": []}
 
     monkeypatch.setattr(provider, "complete", complete)
@@ -609,7 +609,7 @@ def test_source_limit_measures_the_serialized_payload(monkeypatch):
     neither what the provider receives nor a stable proxy for its size. A
     payload whose content sits just under the limit must be accepted."""
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         return {"candidate": {}, "evidence": []}
 
     monkeypatch.setattr(provider, "complete", complete)
@@ -632,7 +632,7 @@ def test_the_response_names_the_model_that_actually_answered(monkeypatch):
     selected. Without this, "which model produced this fact" is
     unanswerable and a per-model accuracy regression is invisible."""
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         if model == "openai/primary":
             raise ProviderError("provider_transient", retryable=True)
         return {"candidate": {}, "evidence": []}
@@ -657,7 +657,7 @@ def test_the_response_names_the_model_that_actually_answered(monkeypatch):
 
 
 def _priced(calls, cost=0.004, output=None):
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         calls.append((task.value, model))
         return CompletionResult(
             output=output if output is not None else {"candidate": {}, "evidence": []},
@@ -785,7 +785,7 @@ def test_threshold_crossing_is_logged_once(monkeypatch, one_model, caplog):
 def test_a_billed_reply_that_fails_to_parse_still_counts(monkeypatch, one_model):
     calls = []
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         calls.append(model)
         error = ProviderError("provider_output_invalid")
         error.billed = CompletionResult(
@@ -811,13 +811,13 @@ def test_a_billed_reply_that_fails_to_parse_still_counts(monkeypatch, one_model)
 def test_unpriced_estimate_with_no_counts_includes_the_system_prompt(monkeypatch, one_model):
     from app.infra.providers import SYSTEM_PROMPTS
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         return CompletionResult(output={"candidate": {}, "evidence": []})
 
     monkeypatch.setattr(provider, "complete", complete)
     _post(TestClient(app), request("unpriced-ceiling"))
 
-    prompt = len(SYSTEM_PROMPTS[Task.SCHOLARSHIP_EXTRACTION].encode())
+    prompt = len(SYSTEM_PROMPTS[Task.SCHOLARSHIP_EXTRACTION].encode())  # the code copy
     payload = len(json.dumps({"excerpt": "deadline"}).encode())
     expected = ((prompt + payload) * 2.0 + 2_000 * 10.0) / 1_000_000
     assert store.usage[-1]["estimated_cost_usd"] == pytest.approx(expected)
@@ -861,7 +861,7 @@ def test_unrecordable_spend_keeps_the_paid_answer_but_stops_fallbacks(monkeypatc
 def test_a_billed_unusable_reply_with_the_store_down_still_settles(monkeypatch, one_model):
     calls = []
 
-    async def complete(*, task, source_data, model, max_tokens):
+    async def complete(*, task, source_data, model, max_tokens, **_kwargs):
         calls.append(model)
         error = ProviderError("provider_output_invalid")
         error.billed = CompletionResult(output=None, estimated_cost_usd=0.01)
@@ -880,3 +880,90 @@ def test_a_billed_unusable_reply_with_the_store_down_still_settles(monkeypatch, 
 
 async def _store_down_async(*args, **kwargs):
     _store_down(*args, **kwargs)
+
+
+class _LangfusePrompt:
+    def __init__(self, text, version, langfuse_version=7):
+        self.prompt, self.config, self.version, self.is_fallback = (
+            text,
+            {"version": version},
+            langfuse_version,
+            False,
+        )
+
+
+class _LangfuseClient:
+    def __init__(self, prompt):
+        self.prompt, self.calls = prompt, []
+
+    def get_prompt(self, name, **kwargs):
+        self.calls.append((name, kwargs))
+        return self.prompt
+
+
+def test_a_langfuse_prompt_is_sent_and_its_version_reported(monkeypatch, one_model):
+    from app.infra.providers import NEVER_VERIFIES
+    from app.main import prompts
+
+    sent = []
+
+    async def complete(*, task, source_data, model, max_tokens, system_prompt=None):
+        sent.append(system_prompt)
+        return CompletionResult(output={"candidate": {}, "evidence": []}, estimated_cost_usd=0.001)
+
+    text = "Extract the scholarship facts as JSON. " + NEVER_VERIFIES
+    client = _LangfuseClient(_LangfusePrompt(text, "scholarship_extraction-v2"))
+    monkeypatch.setattr(provider, "complete", complete)
+    monkeypatch.setattr(prompts, "client", client)
+    monkeypatch.setattr(settings, "langfuse_prompts_enabled", True)
+
+    response = _post(TestClient(app), request("langfuse-prompt")).json()
+
+    assert sent == [text]
+    assert response["prompt_version"] == "scholarship_extraction-v2"
+    assert client.calls[0][0] == "router/scholarship_extraction"
+    assert client.calls[0][1]["label"] == "production"
+
+
+def test_a_rejected_langfuse_prompt_sends_and_reports_the_code_copy(monkeypatch, one_model):
+    from app.domain.ai_router import PROMPT_VERSIONS
+    from app.infra.providers import SYSTEM_PROMPTS
+    from app.main import prompts
+
+    sent = []
+
+    async def complete(*, task, source_data, model, max_tokens, system_prompt=None):
+        sent.append(system_prompt)
+        return CompletionResult(output={"candidate": {}, "evidence": []}, estimated_cost_usd=0.001)
+
+    # No NEVER_VERIFIES: never sent.
+    client = _LangfuseClient(_LangfusePrompt("Extract facts.", "scholarship_extraction-v2"))
+    monkeypatch.setattr(provider, "complete", complete)
+    monkeypatch.setattr(prompts, "client", client)
+    monkeypatch.setattr(settings, "langfuse_prompts_enabled", True)
+
+    response = _post(TestClient(app), request("langfuse-rejected")).json()
+
+    assert sent == [SYSTEM_PROMPTS[Task.SCHOLARSHIP_EXTRACTION]]
+    assert response["prompt_version"] == PROMPT_VERSIONS[Task.SCHOLARSHIP_EXTRACTION]
+
+
+def test_a_generation_is_linked_to_its_langfuse_prompt():
+    from app.infra.observability import TraceHandle
+
+    class Span:
+        def start_observation(self, **kwargs):
+            self.kwargs = kwargs
+            return object()
+
+    span = Span()
+    marker = object()
+    TraceHandle(span=span).start_generation(
+        "anthropic/x", 2, prompt=marker, prompt_version="bio_draft-v3", prompt_source="langfuse"
+    )
+    assert span.kwargs["prompt"] is marker
+    assert span.kwargs["metadata"] == {
+        "attempt": 2,
+        "prompt_version": "bio_draft-v3",
+        "prompt_source": "langfuse",
+    }

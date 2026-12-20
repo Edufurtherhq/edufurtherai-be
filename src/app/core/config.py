@@ -60,6 +60,11 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_host: str = "https://cloud.langfuse.com"
+    #: Serve system prompts from Langfuse (infra/prompts.py). Needs
+    #: LANGFUSE_ENABLED and its keys; anything wrong falls back to the code copy.
+    langfuse_prompts_enabled: bool = False
+    langfuse_prompt_label: str = Field(default="production", min_length=1, max_length=64)
+    langfuse_prompt_cache_seconds: int = Field(default=60, ge=0, le=3600)
     database_url: SecretStr = SecretStr("")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 

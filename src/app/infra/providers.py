@@ -41,8 +41,7 @@ SYSTEM_PROMPTS = {
         "Extract scholarship details from the source text below. Return only a JSON object of "
         'exactly this shape: {"candidate": {<extracted fields as key/value pairs>}, '
         '"evidence": [<short direct quotes from the source supporting each extracted field>]}. '
-        'Never include a "verified" field under any circumstances; verification is decided by a '
-        "separate process, never by you."
+        + NEVER_VERIFIES
     ),
     Task.MATCH_EXPLANATION: (
         "Explain why the scholarship matches the given profile, using only the source text "
@@ -58,8 +57,7 @@ SYSTEM_PROMPTS = {
         "checks, not profile facts supplied by the person. "
         'Return only a JSON object of exactly this shape: {"explanation": "<a concise, '
         'second-person explanation>", "evidence": [<short direct quotes from the source '
-        'supporting the explanation>]}. Never include a "verified" field under any '
-        "circumstances; verification is decided by a separate process, never by you."
+        "supporting the explanation>]}. " + NEVER_VERIFIES
     ),
     Task.CLASSIFY_SOURCE_PAGE: (
         "Classify the source page below by what it contains. Return only a JSON object of "
@@ -153,10 +151,10 @@ SYSTEM_PROMPTS = {
 }
 
 
-def request_bytes(task: Task, source_data: dict[str, Any]) -> int:
+def request_bytes(system_prompt: str, source_data: dict[str, Any]) -> int:
     """Bytes of everything `complete` sends: the system prompt and the
     payload. At least the input token count, so a ceiling for estimates."""
-    return len(SYSTEM_PROMPTS[task].encode()) + source_data_bytes(source_data)
+    return len(system_prompt.encode()) + source_data_bytes(source_data)
 
 
 _JSON_FENCE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
@@ -214,7 +212,13 @@ class LiteLLMProvider:
     """Thin adapter; keys stay in LiteLLM/provider environment, never in caller input."""
 
     async def complete(
-        self, *, task: Task, source_data: dict[str, Any], model: str, max_tokens: int
+        self,
+        *,
+        task: Task,
+        source_data: dict[str, Any],
+        model: str,
+        max_tokens: int,
+        system_prompt: str | None = None,
     ) -> Any:
         if not model:
             raise ProviderError("provider_unavailable", retryable=False)
@@ -227,7 +231,7 @@ class LiteLLMProvider:
             result = await acompletion(
                 model=model,
                 messages=[
-                    {"role": "system", "content": SYSTEM_PROMPTS[task]},
+                    {"role": "system", "content": system_prompt or SYSTEM_PROMPTS[task]},
                     {"role": "user", "content": json.dumps(source_data)},
                 ],
                 max_tokens=max_tokens,

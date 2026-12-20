@@ -23,7 +23,15 @@ class TraceHandle:
         except Exception:
             logger.warning("langfuse_trace_finish_failed", exc_info=True)
 
-    def start_generation(self, model: str, attempt: int) -> GenerationHandle:
+    def start_generation(
+        self,
+        model: str,
+        attempt: int,
+        *,
+        prompt: Any = None,
+        prompt_version: str | None = None,
+        prompt_source: str | None = None,
+    ) -> GenerationHandle:
         if self.span is None:
             return GenerationHandle()
         try:
@@ -31,7 +39,14 @@ class TraceHandle:
                 name="model-call",
                 as_type="generation",
                 model=model,
-                metadata={"attempt": attempt},
+                metadata={
+                    "attempt": attempt,
+                    **({"prompt_version": prompt_version} if prompt_version else {}),
+                    **({"prompt_source": prompt_source} if prompt_source else {}),
+                },
+                # Links the generation to its Langfuse prompt version, so
+                # scores and costs roll up per prompt version.
+                **({"prompt": prompt} if prompt is not None else {}),
             )
             return GenerationHandle(generation)
         except Exception:
