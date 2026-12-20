@@ -821,3 +821,62 @@ def test_unpriced_estimate_with_no_counts_includes_the_system_prompt(monkeypatch
     payload = len(json.dumps({"excerpt": "deadline"}).encode())
     expected = ((prompt + payload) * 2.0 + 2_000 * 10.0) / 1_000_000
     assert store.usage[-1]["estimated_cost_usd"] == pytest.approx(expected)
+
+
+def _store_down(*_args, **_kwargs):
+    raise ConnectionError("database went away")
+
+
+def test_unreadable_spend_fails_closed_and_settles_the_key(monkeypatch, one_model):
+    calls = []
+    monkeypatch.setattr(provider, "complete", _priced(calls))
+    monkeypatch.setattr(store, "spend", _store_down_async)
+    client = TestClient(app)
+
+    first = _post(client, request("spend-down"))
+    replay = _post(client, request("spend-down"))
+
+    assert first.status_code == 200
+    assert first.json()["status"] == "provider_unavailable"
+    assert first.json()["model"] is None
+    # Settled, not stuck in progress: the same key replays the outcome.
+    assert replay.status_code == 200 and replay.json() == first.json()
+    assert calls == []
+
+
+def test_unrecordable_spend_keeps_the_paid_answer_but_stops_fallbacks(monkeypatch, one_model):
+    calls = []
+    # The first reply fails validation, so the loop would try the fallback.
+    monkeypatch.setattr(provider, "complete", _priced(calls, output={"bad": True}))
+    monkeypatch.setattr(settings, "fallback_model", "anthropic/fallback")
+    monkeypatch.setattr(store, "record_usage", _store_down_async)
+
+    response = _post(TestClient(app), request("record-down"))
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "provider_unavailable"
+    assert calls == [("scholarship_extraction", "openai/budget-test")]
+
+
+def test_a_billed_unusable_reply_with_the_store_down_still_settles(monkeypatch, one_model):
+    calls = []
+
+    async def complete(*, task, source_data, model, max_tokens):
+        calls.append(model)
+        error = ProviderError("provider_output_invalid")
+        error.billed = CompletionResult(output=None, estimated_cost_usd=0.01)
+        raise error
+
+    monkeypatch.setattr(provider, "complete", complete)
+    monkeypatch.setattr(settings, "fallback_model", "anthropic/fallback")
+    monkeypatch.setattr(store, "record_usage", _store_down_async)
+
+    response = _post(TestClient(app), request("billed-store-down"))
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "provider_unavailable"
+    assert calls == ["openai/budget-test"]
+
+
+async def _store_down_async(*args, **kwargs):
+    _store_down(*args, **kwargs)

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.api.errors import problem
 from app.api.schemas import ExecuteRequest, ExecuteResponse
 from app.core.config import settings
+from app.core.errors import exception_summary
 from app.domain.ai_router import (
     POLICIES,
     PROMPT_VERSIONS,
@@ -257,10 +258,26 @@ async def execute(
     response: dict[str, Any]
     caps = caps_for(settings, body.product_id, body.task.value)
 
-    async def over_budget() -> bool:
-        scope = blocked_by(
-            await store.spend(body.product_id, body.task.value, datetime.now(UTC)), caps
-        )
+    # Set when spend could not be read or recorded. The router then fails
+    # closed: no further model call, and the request still settles with a
+    # terminal status, so its Idempotency-Key is never left in progress.
+    spend_unknown = False
+
+    async def over_budget() -> TerminalStatus | None:
+        """Why the next call must not run, or None if it may."""
+        if spend_unknown:
+            return TerminalStatus.PROVIDER_UNAVAILABLE
+        try:
+            spend = await store.spend(body.product_id, body.task.value, datetime.now(UTC))
+        except Exception as exc:
+            logger.error(
+                "spend could not be read, failing closed product=%s task=%s error=%s",
+                body.product_id,
+                body.task.value,
+                exception_summary(exc),
+            )
+            return TerminalStatus.PROVIDER_UNAVAILABLE
+        scope = blocked_by(spend, caps)
         if scope:
             logger.info(
                 "budget blocked call scope=%s product=%s task=%s",
@@ -268,11 +285,26 @@ async def execute(
                 body.product_id,
                 body.task.value,
             )
-        return scope is not None
+            return TerminalStatus.BUDGET_EXHAUSTED
+        return None
 
     async def account(billed: CompletionResult, model: str, attempt: int) -> None:
         """Count one billed call against the caps and log any threshold it
-        crossed. Called for usable and unusable replies alike."""
+        crossed. Called for usable and unusable replies alike. A store
+        failure stops further calls instead of escaping the request."""
+        nonlocal spend_unknown
+        try:
+            await _account(billed, model, attempt)
+        except Exception as exc:
+            spend_unknown = True
+            logger.error(
+                "spend could not be recorded, failing closed product=%s task=%s error=%s",
+                body.product_id,
+                body.task.value,
+                exception_summary(exc),
+            )
+
+    async def _account(billed: CompletionResult, model: str, attempt: int) -> None:
         cost, estimated = charge(
             billed.estimated_cost_usd,
             billed.input_tokens,
@@ -317,10 +349,10 @@ async def execute(
                 crossing.cap,
             )
 
-    if await over_budget():
+    if stop := await over_budget():
         response = {
             "request_id": request_id,
-            "status": TerminalStatus.BUDGET_EXHAUSTED,
+            "status": stop,
             "output": None,
             "model_policy_version": settings.model_policy_version,
             "trace_reference": trace.reference,
@@ -335,8 +367,8 @@ async def execute(
             if not model:
                 continue
             # Checked again before a fallback: the attempt before it spent.
-            if attempt > 1 and await over_budget():
-                status = TerminalStatus.BUDGET_EXHAUSTED
+            if attempt > 1 and (stop := await over_budget()):
+                status = stop
                 break
             generation = trace.start_generation(model, attempt)
             try:
