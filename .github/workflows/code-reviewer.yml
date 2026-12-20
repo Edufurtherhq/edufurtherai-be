@@ -6,9 +6,9 @@
 # Review a PR by commenting `/code-reviewer`, optionally naming the reviewer:
 # `/code-reviewer claude` or `/code-reviewer kimi`. Unnamed, the repository
 # variable `CODE_REVIEWER_PROVIDER` decides, and `claude` when that is unset.
-# **Claude falls back to Kimi**: a review that fails on Claude for any reason
-# is run again on Kimi rather than lost. A reviewer named in the comment has no
-# fallback.
+# **Every review falls back to the other reviewer**: the chosen one runs first,
+# and a review that fails on it for any reason runs again on the other rather
+# than being lost, whether the reviewer was named or came from the default.
 #
 # The first run covers the whole PR, and a later one only the commits since the
 # last review. The diff leaves out the lock file, docs, recorded evaluation
@@ -41,7 +41,7 @@ env:
   MOONSHOT_BASE_URL: "https://api.moonshot.ai/anthropic"
   # Per Claude run, in Anthropic's prices. The CLI cannot price a Kimi model,
   # so a Kimi run is bounded by the job's timeout instead.
-  CLAUDE_MAX_BUDGET_USD: "3"
+  CLAUDE_MAX_BUDGET_USD: ${{ vars.CLAUDE_MAX_BUDGET_USD || '3' }}
 
 jobs:
   review:
@@ -91,13 +91,13 @@ jobs:
           # The word after the command, if any, names the reviewer.
           named=$(printf '%s\n' "$BODY" | head -1 | tr -d '\r' | awk '{print $2}' | tr '[:upper:]' '[:lower:]')
           case "$named" in
-            claude|kimi) wanted="$named"; fallback=false ;;
-            *) wanted="$DEFAULT"; fallback=true ;;
+            claude|kimi) wanted="$named" ;;
+            *) wanted="$DEFAULT" ;;
           esac
-          # Claude, then Kimi when the reviewer was not named; anything else alone.
+          # The chosen reviewer first, then the other; anything else is not run.
           case "$wanted" in
-            claude) chain="claude"; [ "$fallback" = true ] && chain="claude kimi" ;;
-            kimi) chain="kimi" ;;
+            claude) chain="claude kimi" ;;
+            kimi) chain="kimi claude" ;;
             *) chain="" ;;
           esac
           ready=""
@@ -282,6 +282,7 @@ jobs:
           fi
           # Name the fallback, so a Kimi review is never read as Claude's.
           [ "$used" = Kimi ] && [ "${CHAIN%% *}" = claude ] && used="Kimi (Claude did not complete)"
+          [ "$used" = Claude ] && [ "${CHAIN%% *}" = kimi ] && used="Claude (Kimi did not complete)"
           echo "reviewer=$used" >> "$GITHUB_OUTPUT"
           delim="EOF_$(openssl rand -hex 16)"
           { echo "result<<$delim"; cat code-review/result.md; echo; echo "$delim"; } >> "$GITHUB_OUTPUT"
@@ -314,7 +315,7 @@ jobs:
             elif [ "$VERDICT" = "no-prompt" ]; then
               echo "**Code review skipped:** the review prompt or AGENTS.md is not on the base branch yet. It runs from the next PR after this one merges."
             elif [ "$VERDICT" = "no-reviewer" ]; then
-              echo "**Code review skipped:** \`$MISSING\` is not configured (its API key secret or model variable is not set), and no fallback is."
+              echo "**Code review skipped:** \`$MISSING\` is not configured (its API key secret or model variable is not set), and neither is the other reviewer."
             elif [ "$VERDICT" = "empty" ]; then
               echo "**Code review:** nothing to review in $SCOPE (docs, evaluation outputs and CI config are not reviewed)."
             elif [ "$VERDICT" = "review" ] && [ -z "$RESULT" ]; then
