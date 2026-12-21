@@ -707,8 +707,15 @@ def test_every_required_fact_is_in_the_item_source(task):
     # faithful bio, and would punish every prompt equally while hiding real gaps.
     for row in experiment.load_items(task):
         facts = _facts_text(row["source_data"])
+        # A typo the rewrite must fix: the source holds the typo, the item asks
+        # for the fix, and the typo itself is forbidden.
+        fixes = row["expected"].get("fixes", [])
+        for typo, _ in fixes:
+            assert scorers.mentions(facts, typo), (row["id"], typo)
+        fixed_ok = {fixed for _, fixed in fixes}
         for group in row["expected"]["must_mention"]:
-            assert any(scorers.mentions(facts, phrase) for phrase in group), (row["id"], group)
+            sourced = any(scorers.mentions(facts, phrase) for phrase in group)
+            assert sourced or fixed_ok & set(group), (row["id"], group)
 
 
 @pytest.mark.parametrize("task", list(experiment.DATASETS))
@@ -898,3 +905,25 @@ def test_a_refused_bio_improve_reply_scores_zero_on_the_improve_ratings(capped, 
     assert {run.scores["a"][f"judge_{n}"] for n in ratings} == {0.0}
     assert "judge_useful" not in run.scores["a"]
     assert [m for m, _ in provider.calls] == ["m"]
+
+
+@pytest.mark.parametrize(
+    ("text", "phrase"),
+    [
+        ("Thank you so much for reading this!!!", "!!!"),
+        ("**About me** I am", "**"),
+        ("I studied ## Physics", "##"),
+        ("I offer five-star help", "star"),
+    ],
+)
+def test_symbol_phrases_match_even_right_after_a_word(text, phrase):
+    assert scorers.mentions(text, phrase) is True
+
+
+@pytest.mark.parametrize("task", list(experiment.DATASETS))
+def test_every_forbidden_phrase_is_caught_in_a_bio_that_contains_it(task):
+    # A must_not_mention phrase the matcher can never find guards nothing.
+    for row in experiment.load_items(task):
+        for phrase in row["expected"]["must_not_mention"]:
+            assert scorers.mentions(f"I am here.{phrase} I am.", phrase), (row["id"], phrase)
+            assert scorers.mentions(f"I am {phrase} here.", phrase), (row["id"], phrase)
