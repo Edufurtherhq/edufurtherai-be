@@ -5,6 +5,7 @@ import logging
 
 import pytest
 from fastapi.testclient import TestClient
+from langfuse_fakes import FakeLangfuse
 
 import app.infra.judge as infra_judge
 import app.main as main
@@ -21,41 +22,6 @@ FACTS = {"role": "mentee", "origin": "Nigeria", "field_of_study": "Engineering"}
 JUDGEMENT = {"faithful": 5, "voice": 4, "useful": 4, "overall": 4, "reason": "fine"}
 
 
-class Client:
-    """A Langfuse client that records what the tracer sends."""
-
-    def __init__(self, broken_scores=False):
-        self.scores, self.broken_scores = [], broken_scores
-
-    def create_trace_id(self, *, seed):
-        return f"trace-{seed}"
-
-    def start_span(self, **kwargs):
-        return Span()
-
-    def get_trace_url(self, *, trace_id):
-        return f"https://langfuse.example/trace/{trace_id}"
-
-    def create_score(self, **kwargs):
-        if self.broken_scores:
-            raise RuntimeError("langfuse down")
-        self.scores.append(kwargs)
-
-    def flush(self):
-        pass
-
-
-class Span:
-    def update(self, **kwargs):
-        pass
-
-    def end(self):
-        pass
-
-    def start_observation(self, **kwargs):
-        return Span()
-
-
 @pytest.fixture
 def live(monkeypatch):
     """Rate 1, so every completed bio is judged, with a recording tracer and a
@@ -67,7 +33,7 @@ def live(monkeypatch):
     monkeypatch.setattr(settings, "live_judge_sample_rate", 1.0)
     monkeypatch.setattr(settings, "live_judge_model", "anthropic/judge")
     monkeypatch.setattr(settings, "product_monthly_budgets", {EVAL_PRODUCT: 5.0})
-    client = Client()
+    client = FakeLangfuse()
     monkeypatch.setattr(main, "tracer", LangfuseTracer(client))
     calls = []
 
@@ -224,7 +190,7 @@ def test_a_judge_failure_is_logged_by_type_only_and_the_bio_still_returns(
 
 
 def test_a_langfuse_score_failure_never_raises(live, monkeypatch):
-    monkeypatch.setattr(main, "tracer", LangfuseTracer(Client(broken_scores=True)))
+    monkeypatch.setattr(main, "tracer", LangfuseTracer(FakeLangfuse(broken_scores=True)))
     assert post("live-score-down").json()["status"] == "completed"
 
 
