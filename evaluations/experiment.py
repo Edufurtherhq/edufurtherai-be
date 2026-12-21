@@ -412,6 +412,23 @@ def report(
     }
 
 
+def model_verdict(baseline: Run, candidate: Run, *, judged: bool) -> tuple[str, str]:
+    """Which of two models to prefer, by the promotion rule applied both ways.
+
+    "undecided" whenever the evidence is incomplete (no judge, no scores, or any
+    failed item), and "no_clear_difference" when neither side wins under the rule.
+    """
+    failures = len(baseline.failures) + len(candidate.failures)
+    if not judged or failures or not baseline.scores or not candidate.scores:
+        return "undecided", "model comparison: no judge scores or failed items; rerun first"
+    base, cand = means(baseline.scores.values()), means(candidate.scores.values())
+    if verdict(base, cand, failures=0, judged=True)[0]:
+        return "prefer_candidate_model", f"model comparison: {candidate.model} wins under the rule"
+    if verdict(cand, base, failures=0, judged=True)[0]:
+        return "prefer_baseline_model", f"model comparison: {baseline.model} wins under the rule"
+    return "no_clear_difference", "model comparison: neither model wins under the rule"
+
+
 def compare(client: Any, args: argparse.Namespace) -> int:
     from app.main import ordered_models
 
@@ -437,6 +454,11 @@ def compare(client: Any, args: argparse.Namespace) -> int:
         return 1
     # Only models the router would route this task to: a comparison is about
     # what the router could serve, and an unrouted model has no agreed price.
+    # The judge is the configured one or a model routed for this task: a model
+    # with no agreed price is never called, by the judge either.
+    if judge_model is not None and judge_model not in (settings.eval_judge_model, *models):
+        print(f"--judge-model must be EVAL_JUDGE_MODEL or routed for {task.value}.")
+        return 1
     base_model = args.baseline_model or models[0]
     cand_model = args.candidate_model or models[0]
     for chosen in (base_model, cand_model):
@@ -480,12 +502,11 @@ def compare(client: Any, args: argparse.Namespace) -> int:
     out = report(task, *runs, judged=judge_model is not None, spent=budget.spent_usd)
     out["judge_model"] = judge_model
     if base_model != cand_model:
-        # A model comparison: no prompt to promote. The same rule picks a model,
-        # and routing is changed by the owner, never by this tool.
-        prefer, why = out["promote"], out["reason"]
+        # A model comparison: no prompt to promote, and routing is changed by
+        # the owner, never by this tool. The verdict is symmetric, so it never
+        # depends on which model was named baseline.
         out["promote"] = None
-        out["model_verdict"] = "prefer_candidate_model" if prefer else "keep_baseline_model"
-        out["reason"] = f"model comparison, no prompt promotion: {why}"
+        out["model_verdict"], out["reason"] = model_verdict(*runs, judged=judge_model is not None)
         # A judge grading its own model's bios tends to favour them: run once
         # with each model as judge and trust only an agreeing verdict.
         out["judge_in_contest"] = judge_model in (base_model, cand_model)

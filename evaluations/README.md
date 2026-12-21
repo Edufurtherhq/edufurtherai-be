@@ -108,8 +108,10 @@ Scores, all from 0 to 1:
 **Comparing models.** `--baseline-model` and `--candidate-model` run the same prompt on two
 models the task is routed to (`ROUTING_POLICY`); any other model is refused. `--judge-model`
 replaces `EVAL_JUDGE_MODEL` for one run. Models are compared on one prompt version (changing
-both would mix their effects), and the report then gives `model_verdict`
-(`prefer_candidate_model` or `keep_baseline_model`) instead of a promotion, with
+both would mix their effects), and the report then gives `model_verdict` instead of a promotion:
+`prefer_candidate_model`, `prefer_baseline_model`, `no_clear_difference` (the promotion rule
+applied both ways, so the order of the sides does not matter) or `undecided` (no judge, or a
+failed item). `--judge-model` must be `EVAL_JUDGE_MODEL` or a model routed for the task. with
 `judge_in_contest` set when the judge is one of the two models. A model judging its own
 output tends to favour it, so run the comparison once with each model as `--judge-model` and
 trust only a verdict both runs agree on; changing `ROUTING_POLICY` stays the owner's call.

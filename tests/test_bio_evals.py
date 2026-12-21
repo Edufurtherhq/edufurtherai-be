@@ -962,21 +962,21 @@ def test_compare_runs_one_prompt_on_two_routed_models(capped, monkeypatch, capsy
     prod = Found(SYSTEM_PROMPTS[TASK], "bio_draft-v2")
     args = _args()
     args.candidate, args.baseline_model, args.candidate_model = "production", "sonnet", "haiku"
-    args.judge_model = "other-judge"
+    args.judge_model = "test/judge"
     assert experiment.compare(CompareClient({"production": prod}), args) == 0
     assert seen == [
-        ("bio_draft-v2", "sonnet", "other-judge"),
-        ("bio_draft-v2", "haiku", "other-judge"),
+        ("bio_draft-v2", "sonnet", "test/judge"),
+        ("bio_draft-v2", "haiku", "test/judge"),
     ]
     printed = capsys.readouterr().out
     out = json.loads(printed[printed.index("{") :])
     assert out["runs"]["baseline"]["model"] == "sonnet"
     assert out["runs"]["candidate"]["model"] == "haiku"
     assert out["runs"]["candidate"]["generation_usd"] == 0.01
-    assert out["judge_model"] == "other-judge"
+    assert out["judge_model"] == "test/judge"
     # A model comparison never reads as a prompt promotion.
     assert out["promote"] is None
-    assert out["model_verdict"] in ("prefer_candidate_model", "keep_baseline_model")
+    assert out["model_verdict"] == "undecided"  # the spy runs have no judge scores
     assert out["reason"].startswith("model comparison")
     assert out["judge_in_contest"] is False
 
@@ -1079,3 +1079,50 @@ def test_two_runs_of_one_label_get_distinct_names_with_their_model(capped, monke
         )
     names = [x["run_name"] for x in client.experiments]
     assert len(set(names)) == 2 and "sonnet" in names[0] and "haiku" in names[1]
+
+
+def test_an_unknown_judge_model_is_refused(capped, monkeypatch, capsys):
+    seen = _compare_spy(monkeypatch, ["sonnet", "haiku"])
+    prod = Found(SYSTEM_PROMPTS[TASK], "bio_draft-v2")
+    args = _args()
+    args.candidate, args.candidate_model, args.judge_model = "production", "haiku", "openai/gpt-x"
+    assert experiment.compare(CompareClient({"production": prod}), args) == 1
+    assert "--judge-model must be" in capsys.readouterr().out
+    assert seen == []
+
+
+def _model_run(model, judge_overall, failures=None):
+    run = experiment.Run(Found(SYSTEM_PROMPTS[TASK], "bio_draft-v2"), model=model)
+    run.scores["a"] = {
+        **{name: 1.0 for name in experiment.CODE_SCORES},
+        "judge_overall": judge_overall,
+    }
+    run.failures.update(failures or {})
+    return run
+
+
+@pytest.mark.parametrize(
+    ("base", "cand", "judged", "failures", "expected"),
+    [
+        (0.6, 0.9, True, None, "prefer_candidate_model"),
+        (0.9, 0.6, True, None, "prefer_baseline_model"),
+        (0.7, 0.7, True, None, "no_clear_difference"),
+        (0.6, 0.9, False, None, "undecided"),
+        (0.6, 0.9, True, {"b": "budget:cap"}, "undecided"),
+    ],
+)
+def test_the_model_verdict_is_symmetric_and_undecided_on_thin_evidence(
+    base, cand, judged, failures, expected
+):
+    got, _ = experiment.model_verdict(
+        _model_run("sonnet", base), _model_run("haiku", cand, failures), judged=judged
+    )
+    assert got == expected
+    swapped = {
+        "prefer_candidate_model": "prefer_baseline_model",
+        "prefer_baseline_model": "prefer_candidate_model",
+    }
+    back, _ = experiment.model_verdict(
+        _model_run("haiku", cand, failures), _model_run("sonnet", base), judged=judged
+    )
+    assert back == swapped.get(expected, expected)
