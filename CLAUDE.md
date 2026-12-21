@@ -131,6 +131,22 @@ for the owner each time, whatever was approved earlier:
    the branch, and rebase any PR stacked on it. The steps that wait for the
    owner (production migrations, secrets, money, widening a task) are run
    separately from the merge and still wait.
+7. **Branches, as the core backend.** Every PR targets `development`, which
+   deploys to dev. `master` deploys to production, and only a release PR moves
+   `development` to `master`: titled `release: <what ships>`, merged with a
+   merge commit (`gh pr merge N --merge`, never squash, so the two branches
+   never diverge), after CI is green on its exact head. It needs no review: its
+   commits were reviewed into `development`. Open it right after a feature
+   merges that should ship. Delete feature branches, never `development`.
+8. **A production hotfix** branches from `master`, merges by PR with the full
+   review, and is merged back into `development` the same day, so dev never
+   lacks what production has.
+9. **Production migrations run after the release merges**, from `master`,
+   through the "Database migration" workflow, and still wait for the owner each
+   time. Never as a Railway pre-deploy command: a rollback would then run an
+   older `alembic upgrade head` against a newer database and fail.
+   `master-guard.yml` flags a commit that reaches `master` without a PR; it
+   detects, it does not prevent.
 
 ## Working conventions
 
