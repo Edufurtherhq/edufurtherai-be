@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 class TraceHandle:
     reference: str | None = None
     span: Any = None
+    trace_id: str | None = None
 
     def finish(self, status: str) -> None:
         if self.span is None:
@@ -145,10 +146,27 @@ class LangfuseTracer:
                 version=policy_version,
             )
             reference = self.client.get_trace_url(trace_id=trace_id)
-            return TraceHandle(reference=reference, span=span)
+            return TraceHandle(reference=reference, span=span, trace_id=trace_id)
         except Exception:
             logger.warning("langfuse_trace_start_failed", exc_info=True)
             return TraceHandle()
+
+    def score(self, trace_id: str, scores: dict[str, float], metadata: dict[str, str]) -> None:
+        """Attach numeric scores to a trace. Numbers and labels only: never the
+        text that was scored. Never raises."""
+        if self.client is None:
+            return
+        try:
+            for name, value in scores.items():
+                self.client.create_score(
+                    name=name,
+                    value=value,
+                    trace_id=trace_id,
+                    data_type="NUMERIC",
+                    metadata=metadata,
+                )
+        except Exception:
+            logger.warning("langfuse_score_failed", exc_info=True)
 
     def flush(self) -> None:
         if self.client is None:

@@ -9,7 +9,7 @@ With PYTHONPATH=src (evaluations/README.md):
 
 `compare` runs every dataset item through the router's provider with each
 label's prompt, scores the replies (`bio_scorers.py`, then the judge in
-`judge.py`), records both runs in Langfuse as experiment runs on the dataset,
+`app/domain/judge.py`), records both runs in Langfuse as experiment runs on the dataset,
 and prints whether the candidate should be promoted. It never moves a label:
 promotion is a person's decision in Langfuse.
 
@@ -39,8 +39,7 @@ from app.core.config import settings
 from app.domain.ai_router import POLICIES, ProviderError, Task
 from app.domain.judge import RUBRICS
 from app.infra.database import create_database
-from app.infra.judge import EVAL_PRODUCT, BudgetStop, judge
-from app.infra.judge import JudgeBudget as EvalBudget
+from app.infra.judge import EVAL_PRODUCT, BudgetStop, JudgeBudget, judge
 from app.infra.prompts import check_langfuse_prompt, prompt_name
 from app.infra.providers import LiteLLMProvider, request_bytes
 from app.infra.store import MemoryStore, PostgresStore
@@ -157,7 +156,7 @@ def resolve(client: Any, task: Task, label: str) -> Prompt:
 def run_label(
     client: Any,
     provider: Any,
-    budget: EvalBudget,
+    budget: JudgeBudget,
     task: Task,
     prompt: Prompt,
     items: list[Any],
@@ -364,7 +363,7 @@ def compare(client: Any, args: argparse.Namespace) -> int:
         if args.local
         else client.get_dataset(dataset_name(task)).items
     )
-    budget = EvalBudget(eval_store(), task)
+    budget = JudgeBudget(eval_store(), task)
     provider = LiteLLMProvider()
     runs = [
         run_label(

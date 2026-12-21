@@ -57,6 +57,7 @@ Why these values:
   - In the 2026-12-21 comparison, both judges rated Sonnet's bios higher on both tasks.
   - At about $0.003 per bio, Sonnet costs roughly $1 a month at launch volume (`docs/decisions.md`).
 - **Eval settings stay out of production.** `router_evals` and `EVAL_JUDGE_MODEL` are left out: experiments run in dev only.
+- **The live judge starts off** (`LIVE_JUDGE_SAMPLE_RATE` unset, so 0). Turning it on is the owner's call. It needs `LIVE_JUDGE_SAMPLE_RATE=0.05`, `LIVE_JUDGE_MODEL=anthropic/claude-haiku-5-5`, `PRODUCT_MONTHLY_BUDGETS` with `"router_evals":5` added, and a `router_evals:bio_draft` and `router_evals:bio_improve` entry in `PRODUCT_TASK_BUDGETS` (README "Live judge").
 - **A separate Langfuse project.** Production traces and prompts stay apart from dev experiments and their `candidate` labels, and the production project has its own keys.
 
 ## Launch steps

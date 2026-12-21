@@ -9,19 +9,22 @@ the platform's.
 
 from __future__ import annotations
 
+import hashlib
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
 from app.core.config import settings
+from app.core.errors import exception_summary
 from app.domain.ai_router import POLICIES, CompletionResult, ProviderError, Task
 from app.domain.budget import blocked_by, caps_for, charge, log_crossings
-from app.domain.judge import JUDGE_ATTEMPTS, RUBRICS, judge_source
+from app.domain.judge import EVAL_PRODUCT, JUDGE_ATTEMPTS, RUBRICS, judge_source
 from app.infra.providers import request_bytes
 from app.infra.store import PostgresStore
 
-EVAL_PRODUCT = "router_evals"
+logger = logging.getLogger(__name__)
 
 
 class BudgetStop(Exception):
@@ -143,3 +146,46 @@ async def judge_once(
     scores = rubric.parse(result.output)
     # Well-formed JSON without valid ratings is worth one more try.
     return scores, scores is None
+
+
+def sampled(request_id: str, rate: float) -> bool:
+    """Whether this request is in the live judge's sample. Decided by the
+    request id, so the share is exact over many requests and a test can
+    predict it, with no random state."""
+    if rate <= 0:
+        return False
+    digest = hashlib.sha256(request_id.encode()).digest()
+    return int.from_bytes(digest[:8], "big") / 2**64 < rate
+
+
+async def live_judge(
+    *,
+    store: Any,
+    provider: Any,
+    tracer: Any,
+    task: Task,
+    facts: dict[str, Any],
+    text: str,
+    trace_id: str,
+) -> None:
+    """Rate one completed bio and attach the scores to its trace.
+
+    Runs after the response is sent, so it can never change or delay it, and
+    it never raises. It spends as router_evals, checked before every call.
+    Logs and scores carry no text: only the task, a reason or an error type.
+    """
+    model = settings.live_judge_model
+    budget = JudgeBudget(store, task, feature_id="live_judge")
+    try:
+        scores = await judge(provider, budget, task, facts, text, model)
+    except BudgetStop as exc:
+        logger.info("live judge skipped task=%s reason=%s", task.value, exc)
+        return
+    except Exception as exc:
+        logger.warning("live judge failed task=%s error=%s", task.value, exception_summary(exc))
+        return
+    if scores is None:
+        logger.info("live judge gave no score task=%s", task.value)
+        return
+    tracer.score(trace_id, scores, {"judge": RUBRICS[task].version, "judge_model": model})
+    tracer.flush()

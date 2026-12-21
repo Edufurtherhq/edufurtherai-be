@@ -15,6 +15,11 @@ from typing import Any
 
 from app.domain.ai_router import POLICIES, Task
 
+#: The caller every eval and live judge call is charged to, inside the router
+#: cap and capped by PRODUCT_MONTHLY_BUDGETS["router_evals"], so a member's bio
+#: never pays for the judge, nor the judge for a member's bio.
+EVAL_PRODUCT = "router_evals"
+
 #: A judge reply that can't be read is asked for once more, when a second try
 #: can help: well-formed JSON without four ratings from 1 to 5, or a provider
 #: error the router itself marks retryable (a timeout, a rate limit). Errors the

@@ -29,6 +29,7 @@ from datetime import UTC, date, datetime
 
 from app.core.config import Settings
 from app.domain.ai_router import POLICIES
+from app.domain.judge import EVAL_PRODUCT, RUBRICS
 
 #: Alert when spend first reaches these fractions of a cap.
 ALERT_THRESHOLDS = (0.5, 0.8)
@@ -191,4 +192,12 @@ def missing_guardrails(settings: Settings) -> list[str]:
                 missing.append(f"PRODUCT_TASK_BUDGETS[{key}]")
             if settings.product_task_rate_limits.get(key, 0) <= 0:
                 missing.append(f"PRODUCT_TASK_RATE_LIMITS[{key}]")
+    if settings.live_judge_sample_rate > 0:
+        # The live judge spends as router_evals, so its caps are explicit too.
+        # No rate limit: the sample rate bounds its calls.
+        if EVAL_PRODUCT not in settings.product_monthly_budgets:
+            missing.append(f"PRODUCT_MONTHLY_BUDGETS[{EVAL_PRODUCT}]")
+        for task in sorted(t.value for t in RUBRICS):
+            if f"{EVAL_PRODUCT}:{task}" not in settings.product_task_budgets:
+                missing.append(f"PRODUCT_TASK_BUDGETS[{EVAL_PRODUCT}:{task}]")
     return missing

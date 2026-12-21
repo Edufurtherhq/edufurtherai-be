@@ -4,7 +4,7 @@ from typing import Annotated, Any
 from uuid import uuid4
 
 import jwt
-from fastapi import Depends, FastAPI, Header, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -23,7 +23,9 @@ from app.domain.ai_router import (
     validate_candidate,
 )
 from app.domain.budget import blocked_by, caps_for, charge, log_crossings, missing_guardrails
+from app.domain.judge import RUBRICS
 from app.infra.database import create_database
+from app.infra.judge import live_judge, sampled
 from app.infra.log import configure_logging
 from app.infra.observability import LangfuseTracer
 from app.infra.prompts import PromptSource
@@ -152,6 +154,7 @@ async def ready(request: Request) -> dict[str, str] | JSONResponse:
 async def execute(
     request: Request,
     body: ExecuteRequest,
+    background_tasks: BackgroundTasks,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> ExecuteResponse | JSONResponse:
@@ -421,4 +424,22 @@ async def execute(
     trace.finish(str(response["status"]))
     tracer.flush()
     await store.put(body.product_id, body.idempotency_key, payload, response)
+    if (
+        response["status"] == TerminalStatus.COMPLETED
+        and body.task in RUBRICS
+        and trace.trace_id is not None
+        and sampled(request_id, settings.live_judge_sample_rate)
+    ):
+        # After the response is sent, so judging can never change or delay it.
+        # Only a trace can hold the scores: without one, nothing is judged.
+        background_tasks.add_task(
+            live_judge,
+            store=store,
+            provider=provider,
+            tracer=tracer,
+            task=body.task,
+            facts=body.source_data,
+            text=response["output"]["text"],
+            trace_id=trace.trace_id,
+        )
     return ExecuteResponse(**response)

@@ -214,7 +214,7 @@ def capped(monkeypatch):
 
 
 def test_spend_is_charged_to_the_eval_caller_and_stops_at_its_cap(capped):
-    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    budget = experiment.JudgeBudget(MemoryStore(), TASK)
     asyncio.run(budget.check())
     # No price: charged at the highest rate, as the router does.
     asyncio.run(
@@ -300,7 +300,7 @@ def test_a_run_scores_every_item_and_records_every_failure(capped, monkeypatch):
             ("m", "Togo"): ProviderError("provider_error"),
         }
     )
-    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    budget = experiment.JudgeBudget(MemoryStore(), TASK)
     items = [_item("a", "Ghana"), _item("b", "Kenya"), _item("c", "Togo")]
     client = Client()
     run = experiment.run_label(
@@ -321,7 +321,7 @@ def test_a_run_scores_every_item_and_records_every_failure(capped, monkeypatch):
 
 def test_a_run_stops_calling_once_the_cap_is_reached(capped):
     provider = Provider({("m", "Ghana"): {"text": "I am from Ghana."}})
-    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    budget = experiment.JudgeBudget(MemoryStore(), TASK)
     asyncio.run(
         budget.record(CompletionResult(output=None, estimated_cost_usd=1.0), "m", input_ceiling=1)
     )
@@ -477,7 +477,7 @@ def test_a_billed_but_unusable_reply_still_counts_against_the_cap(capped, monkey
     error.billed = CompletionResult(
         output=None, input_tokens=5, output_tokens=5, estimated_cost_usd=0.002
     )
-    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    budget = experiment.JudgeBudget(MemoryStore(), TASK)
     run = experiment.run_label(
         Client(),
         Provider({("m", "Ghana"): error}),
@@ -515,7 +515,7 @@ def test_scores_reach_langfuse_as_evaluations(capped, monkeypatch):
     experiment.run_label(
         client,
         Provider({("m", "Ghana"): {"text": "I am from Ghana."}}),
-        experiment.EvalBudget(MemoryStore(), TASK),
+        experiment.JudgeBudget(MemoryStore(), TASK),
         TASK,
         PROMPT,
         [_item("a", "Ghana")],
@@ -528,7 +528,7 @@ def test_scores_reach_langfuse_as_evaluations(capped, monkeypatch):
 
 def test_each_call_is_a_settled_request_under_the_eval_caller(capped):
     store = MemoryStore()
-    budget = experiment.EvalBudget(store, TASK)
+    budget = experiment.JudgeBudget(store, TASK)
     asyncio.run(
         budget.record(CompletionResult(output=None, estimated_cost_usd=0.001), "m", input_ceiling=1)
     )
@@ -547,7 +547,7 @@ def test_spend_that_cannot_be_saved_stops_the_whole_run(capped, monkeypatch):
     provider = Provider(
         {("m", "Ghana"): {"text": "I am from Ghana."}, ("m", "Kenya"): {"text": "I am from Kenya."}}
     )
-    budget = experiment.EvalBudget(BrokenStore(), TASK)
+    budget = experiment.JudgeBudget(BrokenStore(), TASK)
     run = experiment.run_label(
         Client(),
         provider,
@@ -570,7 +570,7 @@ def test_eval_spend_is_saved_in_postgres_and_counts_against_the_caps(monkeypatch
 
     monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
     store = PostgresStore(create_database(os.environ["DATABASE_URL"], pooled=False)[1])
-    budget = experiment.EvalBudget(store, TASK)
+    budget = experiment.JudgeBudget(store, TASK)
 
     async def go():
         before = await store.spend("router_evals", TASK.value, datetime.now(UTC))
@@ -594,7 +594,7 @@ def test_a_refused_reply_scores_zero_on_the_judge_so_runs_compare_like_for_like(
     run = experiment.run_label(
         Client(),
         provider,
-        experiment.EvalBudget(MemoryStore(), TASK),
+        experiment.JudgeBudget(MemoryStore(), TASK),
         TASK,
         PROMPT,
         [_item("a", "Ghana")],
@@ -612,7 +612,7 @@ def test_eval_spend_logs_the_same_budget_alerts_as_the_router(capped, monkeypatc
     import logging
 
     monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 1.0})
-    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    budget = experiment.JudgeBudget(MemoryStore(), TASK)
     with caplog.at_level(logging.WARNING):
         asyncio.run(
             budget.record(
@@ -651,7 +651,7 @@ def test_items_without_a_unique_id_are_refused_before_any_call(capped, metas, me
         experiment.run_label(
             Client(),
             provider,
-            experiment.EvalBudget(MemoryStore(), TASK),
+            experiment.JudgeBudget(MemoryStore(), TASK),
             TASK,
             PROMPT,
             items,
@@ -667,7 +667,7 @@ def test_an_item_that_never_ran_sends_no_scores(capped, monkeypatch):
     run = experiment.run_label(
         client,
         Provider({("m", "Togo"): ProviderError("provider_error")}),
-        experiment.EvalBudget(MemoryStore(), TASK),
+        experiment.JudgeBudget(MemoryStore(), TASK),
         TASK,
         PROMPT,
         [_item("c", "Togo")],
@@ -742,7 +742,7 @@ def test_an_unreadable_judgement_is_asked_for_once_more_and_each_try_is_charged(
             ("j", ghana): [ProviderError("provider_transient", retryable=True), GOOD_JUDGE],
         }
     )
-    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    budget = experiment.JudgeBudget(MemoryStore(), TASK)
     run = experiment.run_label(
         Client(), provider, budget, TASK, PROMPT, [_item("a", "Ghana")], model="m", judge_model="j"
     )
@@ -763,7 +763,7 @@ def test_the_judge_is_not_asked_a_third_time(capped, monkeypatch):
     run = experiment.run_label(
         Client(),
         provider,
-        experiment.EvalBudget(MemoryStore(), TASK),
+        experiment.JudgeBudget(MemoryStore(), TASK),
         TASK,
         PROMPT,
         [_item("a", "Ghana")],
@@ -783,7 +783,7 @@ def test_a_budget_stop_ends_judging_and_is_reported_as_one(capped, monkeypatch):
     run = experiment.run_label(
         Client(),
         provider,
-        experiment.EvalBudget(MemoryStore(), TASK),
+        experiment.JudgeBudget(MemoryStore(), TASK),
         TASK,
         PROMPT,
         [_item("a", "Ghana")],
@@ -803,7 +803,7 @@ def test_a_failure_the_router_calls_final_is_not_paid_for_twice(capped, monkeypa
         output=None, input_tokens=10, output_tokens=10, estimated_cost_usd=0.0001
     )
     provider = Provider({("m", "Ghana"): {"text": ghana}, ("j", ghana): [truncated, GOOD_JUDGE]})
-    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    budget = experiment.JudgeBudget(MemoryStore(), TASK)
     run = experiment.run_label(
         Client(), provider, budget, TASK, PROMPT, [_item("a", "Ghana")], model="m", judge_model="j"
     )
@@ -877,7 +877,7 @@ def test_a_bio_improve_run_uses_the_improve_rubric(capped, monkeypatch):
     run = experiment.run_label(
         client,
         provider,
-        experiment.EvalBudget(MemoryStore(), Task.BIO_IMPROVE),
+        experiment.JudgeBudget(MemoryStore(), Task.BIO_IMPROVE),
         Task.BIO_IMPROVE,
         IMPROVE_PROMPT,
         [_improve_item("a", original)],
@@ -897,7 +897,7 @@ def test_a_refused_bio_improve_reply_scores_zero_on_the_improve_ratings(capped, 
     run = experiment.run_label(
         Client(),
         provider,
-        experiment.EvalBudget(MemoryStore(), Task.BIO_IMPROVE),
+        experiment.JudgeBudget(MemoryStore(), Task.BIO_IMPROVE),
         Task.BIO_IMPROVE,
         IMPROVE_PROMPT,
         [_improve_item("a", original)],
@@ -1007,7 +1007,7 @@ def test_generation_cost_is_counted_per_run_without_the_judge(capped, monkeypatc
     monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
     ghana = "I am from Ghana."
     provider = Provider({("m", "Ghana"): {"text": ghana}, ("j", ghana): GOOD_JUDGE})
-    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    budget = experiment.JudgeBudget(MemoryStore(), TASK)
     run = experiment.run_label(
         Client(), provider, budget, TASK, PROMPT, [_item("a", "Ghana")], model="m", judge_model="j"
     )
@@ -1052,7 +1052,7 @@ def test_cost_per_generation_counts_billed_failures(capped, monkeypatch):
     run = experiment.run_label(
         Client(),
         provider,
-        experiment.EvalBudget(MemoryStore(), TASK),
+        experiment.JudgeBudget(MemoryStore(), TASK),
         TASK,
         PROMPT,
         [_item("a", "Ghana"), _item("b", "Togo")],
@@ -1070,7 +1070,7 @@ def test_two_runs_of_one_label_get_distinct_names_with_their_model(capped, monke
         experiment.run_label(
             client,
             Provider({(model, "Ghana"): {"text": "I am from Ghana."}}),
-            experiment.EvalBudget(MemoryStore(), TASK),
+            experiment.JudgeBudget(MemoryStore(), TASK),
             TASK,
             PROMPT,
             [_item("a", "Ghana")],
@@ -1143,20 +1143,20 @@ class ConcurrentClient(Client):
 
 def test_generation_cost_keeps_every_item_when_items_run_at_once(capped, monkeypatch):
     monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
-    record = experiment.EvalBudget.record
+    record = experiment.JudgeBudget.record
 
     async def slow_record(self, *args, **kwargs):
         await asyncio.sleep(0)  # yield as a real store write does
         return await record(self, *args, **kwargs)
 
-    monkeypatch.setattr(experiment.EvalBudget, "record", slow_record)
+    monkeypatch.setattr(experiment.JudgeBudget, "record", slow_record)
     provider = Provider(
         {("m", place): {"text": f"I am from {place}."} for place in ("Ghana", "Togo")}
     )
     run = experiment.run_label(
         ConcurrentClient(),
         provider,
-        experiment.EvalBudget(MemoryStore(), TASK),
+        experiment.JudgeBudget(MemoryStore(), TASK),
         TASK,
         PROMPT,
         [_item("a", "Ghana"), _item("b", "Togo")],

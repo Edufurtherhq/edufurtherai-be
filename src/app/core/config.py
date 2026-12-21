@@ -1,7 +1,7 @@
 import math
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -66,8 +66,13 @@ class Settings(BaseSettings):
     langfuse_prompt_label: str = Field(default="production", min_length=1, max_length=64)
     langfuse_prompt_cache_seconds: int = Field(default=60, ge=0, le=3600)
     langfuse_prompt_timeout_seconds: int = Field(default=2, ge=1, le=10)
-    #: The model that judges eval runs (evaluations/judge.py). Unset, no judge runs.
+    #: The model that judges eval runs (domain/judge.py). Unset, no judge runs.
     eval_judge_model: str = ""
+    #: Share of completed bio requests the router's live judge rates, from 0
+    #: (off) to 1. Charged to router_evals; production then needs its caps.
+    live_judge_sample_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    #: The model that rates them. Required when the sample rate is above 0.
+    live_judge_model: str = ""
     database_url: SecretStr = SecretStr("")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
@@ -86,6 +91,13 @@ class Settings(BaseSettings):
             if value is not None and (not math.isfinite(value) or value < 0):
                 raise ValueError(f"budget {name} must be a finite, non-negative amount")
         return budgets
+
+    @model_validator(mode="after")
+    def require_a_live_judge_model(self) -> Settings:
+        # A sample rate with no model would silently judge nothing.
+        if self.live_judge_sample_rate > 0 and not self.live_judge_model.strip():
+            raise ValueError("LIVE_JUDGE_MODEL is required when LIVE_JUDGE_SAMPLE_RATE is above 0")
+        return self
 
     @field_validator("log_level", mode="before")
     @classmethod
