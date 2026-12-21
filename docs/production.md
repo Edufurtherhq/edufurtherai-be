@@ -17,6 +17,26 @@ daily cap and a rate limit for every task it may call. Startup refuses to run
 without them (`missing_guardrails` in `src/app/domain/budget.py`), so a caller
 added without its caps cannot slip through.
 
+## Railway service
+
+Production runs as its own service, `edufurtherai-be-prod`, in the Edufurther
+project's `production` environment, beside the core backend's
+`edufurtherbe-prod`. Dev is `edufurtherai-be` in `development`.
+
+| Setting | Production | Dev |
+|---|---|---|
+| Deploys from | `master`, through release PRs (CLAUDE.md, "Review and merge") | `development` |
+| Start command | `uv run uvicorn main:app --host 0.0.0.0 --port 8080` | Same |
+| Health check | `/health` | Same |
+| Pre-deploy command | None: production migrates only through the "Database migration" workflow | `uv run alembic upgrade head` |
+| Sleep when idle | Off, so the first bio after a quiet spell has no cold start | On |
+| Domain | `edufurtherai-be-prod-production.up.railway.app` | `edufurtherai-be-dev.up.railway.app` |
+
+These live in the Railway dashboard, as the core backend's do. The repository
+has no `railway.toml`: Railway no longer reads Config as Code for new services
+and ends it for existing ones on 2027-01-01, and dev's deploys already ran the
+dashboard values, not the file's.
+
 ## Settings
 
 Set these on the router's production service in Railway. Values in angle
@@ -66,7 +86,7 @@ Why these values:
 |---|---|---|
 | 1 | Create the production Langfuse project and its keys | Owner |
 | 2 | Seed the prompts: `uv run python evaluations/push_prompts.py --apply --label production` against the production project, after a dry run. Then check that each prompt resolves under `production` | Claude, after the owner's OK |
-| 3 | Set the settings above on Railway | Owner |
+| 3 | Set the settings above on Railway. Done 2026-12-21 except `PROVIDER_KEYS`, `DATABASE_URL` and `SERVICE_CALLERS`. The start command and health check are set in the dashboard (Settings, Deploy): the CLI does not apply them | Owner; Claude set the rest with the owner's OK |
 | 4 | Put the production `DATABASE_URL` in the GitHub `Edufurther / production` environment. Run the "Database migration" workflow from `master` | Owner |
 | 5 | Deploy. Check `/health`, `/ready`, and that startup didn't refuse with "production needs explicit spend guardrails" | Owner deploys; the checks are read-only |
 | 6 | Register the platform's production key in the core backend, and point the platform at the production router URL | Core backend session, with the owner's approval there |
@@ -74,6 +94,7 @@ Why these values:
 
 ## After launch
 
+- Code ships to production only through a release PR from `development` to `master` (CLAUDE.md, "Review and merge"). A release with a migration runs the "Database migration" workflow from `master` right after it merges, with the owner's OK.
 - Prompts change only when the owner moves the `production` label in the production Langfuse project.
 - Test candidates in dev first (`evaluations/README.md`).
 - Each prompt change bumps its `PROMPT_VERSIONS` entry and the code copy, in the same PR.
