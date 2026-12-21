@@ -48,12 +48,12 @@ a PR, an issue or a chat.
 ENVIRONMENT=production
 ALLOW_UNAUTHENTICATED_DEVELOPMENT=false
 SERVICE_JWT_REQUIRED_SCOPE=ai:execute
-SERVICE_CALLERS={"edufurther_platform":{"subject":"edufurther-platform-worker","issuer":"edufurther-platform","audience":"edufurther-ai-router","keys":{"<kid>":"<the platform's production public key, PEM>"},"scopes":["ai:execute"]}}
+SERVICE_CALLERS={"edufurther_platform":{"subject":"edufurther-platform-worker","issuer":"edufurther-platform","audience":"edufurther-ai-router","keys":{"edufurther-platform-prod-2026-12":"<the platform's production public key, PEM>"},"scopes":["ai:execute"]}}
 PROVIDER_KEYS={"anthropic":"<production Anthropic key>"}
 ROUTING_POLICY={"bio_draft":{"models":["anthropic/claude-sonnet-5-5","anthropic/claude-haiku-5-5"]},"bio_improve":{"models":["anthropic/claude-sonnet-5-5","anthropic/claude-haiku-5-5"]}}
 ROUTER_MONTHLY_BUDGET_USD=50
-PRODUCT_MONTHLY_BUDGETS={"edufurther_platform":25}
-PRODUCT_TASK_BUDGETS={"edufurther_platform:bio_draft":5,"edufurther_platform:bio_improve":5}
+PRODUCT_MONTHLY_BUDGETS={"edufurther_platform":25,"router_evals":5}
+PRODUCT_TASK_BUDGETS={"edufurther_platform:bio_draft":5,"edufurther_platform:bio_improve":5,"router_evals:bio_draft":1,"router_evals:bio_improve":1}
 PRODUCT_TASK_RATE_LIMITS={"edufurther_platform:bio_draft":20,"edufurther_platform:bio_improve":20}
 DATABASE_URL=<production database URL>
 LANGFUSE_ENABLED=true
@@ -63,6 +63,8 @@ LANGFUSE_HOST=<production Langfuse project host>
 LANGFUSE_PUBLIC_KEY=<production Langfuse public key>
 LANGFUSE_SECRET_KEY=<production Langfuse secret key>
 LOG_LEVEL=INFO
+LIVE_JUDGE_SAMPLE_RATE=0.05
+LIVE_JUDGE_MODEL=anthropic/claude-haiku-5-5
 ```
 
 Why these values:
@@ -78,20 +80,25 @@ Why these values:
   - In the 2026-12-21 comparison, both judges rated Sonnet's bios higher on both tasks.
   - At about $0.003 per bio, Sonnet costs roughly $1 a month at launch volume (`docs/decisions.md`).
 - **Eval settings stay out of production.** `router_evals` and `EVAL_JUDGE_MODEL` are left out: experiments run in dev only.
-- **The live judge starts off** (`LIVE_JUDGE_SAMPLE_RATE` unset, so 0). Turning it on is the owner's call. It needs `LIVE_JUDGE_SAMPLE_RATE=0.05`, `LIVE_JUDGE_MODEL=anthropic/claude-haiku-5-5`, `PRODUCT_MONTHLY_BUDGETS` with `"router_evals":5` added, and a `router_evals:bio_draft` and `router_evals:bio_improve` entry in `PRODUCT_TASK_BUDGETS` (README "Live judge").
+- **The live judge is on at 5%** (owner, 2026-12-21). It rates a sample of completed bios with Haiku 5.5 after the response, paid by `router_evals` ($5 a month, $1 a day per bio task), and only numeric scores reach the trace (README "Live judge"). Turning it off is `LIVE_JUDGE_SAMPLE_RATE=0`, then redeploy.
+- **Each caller has its own production key.** The platform signs with `edufurther-platform-prod-2026-12`, a pair made for production only; its staging key cannot call production. The private half stays in the platform's own Railway settings.
+- **The database is production's own.** A Neon branch with its own role and password, empty, with its schema built by the "Database migration" workflow. Never copy or branch it from dev: a copy carries dev's requests and budget rows, and dev's login.
 - **A separate Langfuse project.** Production traces and prompts stay apart from dev experiments and their `candidate` labels, and the production project has its own keys.
 
 ## Launch steps
 
-| # | Step | Who |
-|---|---|---|
-| 1 | Create the production Langfuse project and its keys | Owner |
-| 2 | Seed the prompts: `uv run python evaluations/push_prompts.py --apply --label production` against the production project, after a dry run. Then check that each prompt resolves under `production` | Claude, after the owner's OK |
-| 3 | Set the settings above on Railway. Done 2026-12-21 except `PROVIDER_KEYS`, `DATABASE_URL` and `SERVICE_CALLERS`. The start command and health check are set in the dashboard (Settings, Deploy): the CLI does not apply them | Owner; Claude set the rest with the owner's OK |
-| 4 | Put the production `DATABASE_URL` in the GitHub `Edufurther / production` environment. Run the "Database migration" workflow from `master` | Owner |
-| 5 | Deploy. Check `/health`, `/ready`, and that startup didn't refuse with "production needs explicit spend guardrails" | Owner deploys; the checks are read-only |
-| 6 | Register the platform's production key in the core backend, and point the platform at the production router URL | Core backend session, with the owner's approval there |
-| 7 | One synthetic `bio_draft` call end to end, with no person's text | Claude, after the owner's OK |
+Production launched on 2026-12-21. The steps, kept as the record of what was done:
+
+| # | Step | Who | Done |
+|---|---|---|---|
+| 1 | Create the production Langfuse project and its keys | Owner | Yes |
+| 2 | Seed the prompts: `uv run python evaluations/push_prompts.py --apply --label production` against the production project, after a dry run. Then check that each prompt resolves under `production` | Claude, after the owner's OK | Yes: 9 prompts, each matching the code |
+| 3 | Set the settings above on Railway. The start command and health check are set in the dashboard (Settings, Deploy): the CLI does not apply them | Owner, and Claude with the owner's OK | Yes |
+| 4 | Put the production `DATABASE_URL` in Railway and the GitHub `Edufurther / production` environment. Run the "Database migration" workflow from `master` | Owner sets the URL; Claude runs the workflow with the owner's OK | Yes: at `0001_ai_router_persistence` |
+| 5 | Deploy. Check `/health`, `/ready`, and that startup didn't refuse with "production needs explicit spend guardrails" | Owner deploys; the checks are read-only | Yes |
+| 6 | Make the platform's production key pair, and add its public half to `SERVICE_CALLERS` | Core backend session makes it; Claude sets it; owner approves both | Yes |
+| 7 | One synthetic `bio_draft` call end to end, with no person's text | Core backend session sends it; Claude checks the router side | Yes: completed, $0.0018, trace with no text |
+| 8 | Switch the platform to the production key and router URL, in one deploy | Core backend session, with the owner's yes there | Yes, 20:04 UTC |
 
 ## After launch
 
@@ -100,4 +107,5 @@ Why these values:
 - Test candidates in dev first (`evaluations/README.md`).
 - Each prompt change bumps its `PROMPT_VERSIONS` entry and the code copy, in the same PR.
 - Rollback: redeploy the previous Railway deployment. A schema change follows expand/contract, so the previous release still runs on the new schema.
-- Open before launch: rotate the OpenRouter key and the dev Neon database password. Production uses neither.
+- Open: rotate the OpenRouter key. Production does not use it. The dev Neon password was rotated on 2026-12-21.
+- A request's stored `trace_reference` is its Langfuse trace URL; the trace id is the URL's last path segment. Look a trace up by that id (`/api/public/v2/observations?traceId=<id>`), not by the whole URL.
