@@ -157,6 +157,9 @@ class Run:
     #: What the generations cost, without the judge: the price of the model
     #: under test, per run.
     generation_usd: float = 0.0
+    #: Generations that were charged, failed ones included, so the cost per
+    #: generation is never inflated by items that failed after being billed.
+    generations: int = 0
 
 
 def load_items(task: Task) -> list[dict[str, Any]]:
@@ -260,6 +263,7 @@ def run_label(
                 system_prompt=prompt.text,
             )
             run.generation_usd += await budget.record(result, model, input_ceiling=ceiling)
+            run.generations += 1
         except BudgetStop as exc:
             run.failures[key] = f"budget:{exc}"
             return None
@@ -270,6 +274,7 @@ def run_label(
                     run.generation_usd += await budget.record(
                         exc.billed, model, input_ceiling=ceiling
                     )
+                    run.generations += 1
                 except BudgetStop as stop:
                     run.failures[key] = f"budget:{stop}"
             return None
@@ -304,8 +309,13 @@ def run_label(
     # Called with no running event loop: the SDK runs the async task and
     # evaluator on a loop of its own, one per run.
     result = client.run_experiment(
-        name=f"{prompt_name(task)} {prompt.label}",
-        run_name=f"{prompt.label} {prompt.version} {datetime.now(UTC):%Y-%m-%dT%H:%M:%S}",
+        name=f"{prompt_name(task)} {prompt.label} {model}",
+        # The model is in the name so two runs of one label on two models never
+        # merge in Langfuse; the suffix keeps runs started in one second apart.
+        run_name=(
+            f"{prompt.label} {prompt.version} {model} "
+            f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%S} {uuid4().hex[:6]}"
+        ),
         description=f"{task.value} prompt {prompt.version} ({prompt.label}) on {model}",
         data=items,
         task=generate,
@@ -392,7 +402,8 @@ def report(
                 "version": run.prompt.version,
                 "model": run.model,
                 "generation_usd": round(run.generation_usd, 4),
-                "generation_usd_per_item": round(run.generation_usd / max(len(run.scores), 1), 5),
+                "generations": run.generations,
+                "generation_usd_per_item": round(run.generation_usd / max(run.generations, 1), 5),
                 "failures": run.failures,
                 "url": run.url,
             }
@@ -439,6 +450,12 @@ def compare(client: Any, args: argparse.Namespace) -> int:
     if baseline.version == candidate.version and base_model == cand_model:
         print(f"Both sides are {baseline.version} on {base_model}: nothing to compare.")
         return 1
+    if base_model != cand_model and baseline.version != candidate.version:
+        print(
+            "Compare models on one prompt version, or prompts on one model: "
+            "changing both mixes their effects."
+        )
+        return 1
     items = (
         [
             {
@@ -462,6 +479,16 @@ def compare(client: Any, args: argparse.Namespace) -> int:
     client.flush()
     out = report(task, *runs, judged=judge_model is not None, spent=budget.spent_usd)
     out["judge_model"] = judge_model
+    if base_model != cand_model:
+        # A model comparison: no prompt to promote. The same rule picks a model,
+        # and routing is changed by the owner, never by this tool.
+        prefer, why = out["promote"], out["reason"]
+        out["promote"] = None
+        out["model_verdict"] = "prefer_candidate_model" if prefer else "keep_baseline_model"
+        out["reason"] = f"model comparison, no prompt promotion: {why}"
+        # A judge grading its own model's bios tends to favour them: run once
+        # with each model as judge and trust only an agreeing verdict.
+        out["judge_in_contest"] = judge_model in (base_model, cand_model)
     print(json.dumps(out, indent=2))
     return 0
 

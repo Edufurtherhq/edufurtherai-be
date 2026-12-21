@@ -974,6 +974,11 @@ def test_compare_runs_one_prompt_on_two_routed_models(capped, monkeypatch, capsy
     assert out["runs"]["candidate"]["model"] == "haiku"
     assert out["runs"]["candidate"]["generation_usd"] == 0.01
     assert out["judge_model"] == "other-judge"
+    # A model comparison never reads as a prompt promotion.
+    assert out["promote"] is None
+    assert out["model_verdict"] in ("prefer_candidate_model", "keep_baseline_model")
+    assert out["reason"].startswith("model comparison")
+    assert out["judge_in_contest"] is False
 
 
 def test_compare_defaults_both_sides_to_the_first_routed_model(capped, monkeypatch):
@@ -1009,3 +1014,68 @@ def test_generation_cost_is_counted_per_run_without_the_judge(capped, monkeypatc
     assert run.model == "m"
     assert run.generation_usd == pytest.approx(0.0001)
     assert budget.spent_usd == pytest.approx(0.0002)
+
+
+def test_a_judge_that_is_one_of_the_models_is_flagged(capped, monkeypatch, capsys):
+    _compare_spy(monkeypatch, ["sonnet", "haiku"])
+    prod = Found(SYSTEM_PROMPTS[TASK], "bio_draft-v2")
+    args = _args()
+    args.candidate, args.baseline_model, args.candidate_model = "production", "sonnet", "haiku"
+    args.judge_model = "haiku"
+    assert experiment.compare(CompareClient({"production": prod}), args) == 0
+    printed = capsys.readouterr().out
+    assert json.loads(printed[printed.index("{") :])["judge_in_contest"] is True
+
+
+def test_changing_both_prompt_and_model_is_refused(capped, monkeypatch, capsys):
+    seen = _compare_spy(monkeypatch, ["sonnet", "haiku"])
+    client = CompareClient(
+        {
+            "production": Found(SYSTEM_PROMPTS[TASK], "bio_draft-v2"),
+            "candidate": Found(SYSTEM_PROMPTS[TASK] + " Be warm.", "bio_draft-v3"),
+        }
+    )
+    args = _args()
+    args.candidate_model = "haiku"
+    assert experiment.compare(client, args) == 1
+    assert "mixes their effects" in capsys.readouterr().out
+    assert seen == []
+
+
+def test_cost_per_generation_counts_billed_failures(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    failed = ProviderError("provider_output_invalid")
+    failed.billed = CompletionResult(
+        output=None, input_tokens=10, output_tokens=10, estimated_cost_usd=0.0001
+    )
+    provider = Provider({("m", "Ghana"): {"text": "I am from Ghana."}, ("m", "Togo"): failed})
+    run = experiment.run_label(
+        Client(),
+        provider,
+        experiment.EvalBudget(MemoryStore(), TASK),
+        TASK,
+        PROMPT,
+        [_item("a", "Ghana"), _item("b", "Togo")],
+        model="m",
+        judge_model=None,
+    )
+    assert run.generations == 2
+    assert run.generation_usd == pytest.approx(0.0002)
+
+
+def test_two_runs_of_one_label_get_distinct_names_with_their_model(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    client = Client()
+    for model in ("sonnet", "haiku"):
+        experiment.run_label(
+            client,
+            Provider({(model, "Ghana"): {"text": "I am from Ghana."}}),
+            experiment.EvalBudget(MemoryStore(), TASK),
+            TASK,
+            PROMPT,
+            [_item("a", "Ghana")],
+            model=model,
+            judge_model=None,
+        )
+    names = [x["run_name"] for x in client.experiments]
+    assert len(set(names)) == 2 and "sonnet" in names[0] and "haiku" in names[1]

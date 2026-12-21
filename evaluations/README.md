@@ -107,9 +107,14 @@ Scores, all from 0 to 1:
 
 **Comparing models.** `--baseline-model` and `--candidate-model` run the same prompt on two
 models the task is routed to (`ROUTING_POLICY`); any other model is refused. `--judge-model`
-replaces `EVAL_JUDGE_MODEL` for one run. A model judging its own output tends to favour
-it, so a model comparison is judged twice, once by each model, and trusted only when both
-judges agree. Each run reports `generation_usd` and its cost per item, without the judge.
+replaces `EVAL_JUDGE_MODEL` for one run. Models are compared on one prompt version (changing
+both would mix their effects), and the report then gives `model_verdict`
+(`prefer_candidate_model` or `keep_baseline_model`) instead of a promotion, with
+`judge_in_contest` set when the judge is one of the two models. A model judging its own
+output tends to favour it, so run the comparison once with each model as `--judge-model` and
+trust only a verdict both runs agree on; changing `ROUTING_POLICY` stays the owner's call.
+Each run reports `generation_usd`, the generations charged and the cost per generation,
+without the judge.
 
 **Promotion rule:** promote only if no item failed in either run, the candidate is no worse
 on every code score, and it is better on `judge_overall`. Then move the `production`
