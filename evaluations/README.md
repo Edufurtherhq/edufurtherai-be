@@ -105,6 +105,19 @@ Scores, all from 0 to 1:
   try is checked against the caps and charged. A cap reached ends judging for that item and
   is reported as a budget stop.
 
+**Comparing models.** `--baseline-model` and `--candidate-model` run the same prompt on two
+models the task is routed to (`ROUTING_POLICY`); any other model is refused. `--judge-model`
+replaces `EVAL_JUDGE_MODEL` for one run. Models are compared on one prompt version (changing
+both would mix their effects), and the report then gives `model_verdict` instead of a promotion:
+`prefer_candidate_model`, `prefer_baseline_model`, `no_clear_difference` (the promotion rule
+applied both ways, so the order of the sides does not matter) or `undecided` (no judge, or a
+failed item). `--judge-model` must be `EVAL_JUDGE_MODEL` or a model routed for the task. with
+`judge_in_contest` set when the judge is one of the two models. A model judging its own
+output tends to favour it, so run the comparison once with each model as `--judge-model` and
+trust only a verdict both runs agree on; changing `ROUTING_POLICY` stays the owner's call.
+Each run reports `generation_usd`, the generations charged and the cost per generation,
+without the judge.
+
 **Promotion rule:** promote only if no item failed in either run, the candidate is no worse
 on every code score, and it is better on `judge_overall`. Then move the `production`
 label in Langfuse, and copy the winning text and version into the code fallback in a PR.
