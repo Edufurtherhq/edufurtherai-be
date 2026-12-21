@@ -171,3 +171,8 @@ never belongs in the Router or GitHub Actions migration secrets.
 Database migrations are versioned in Git but run explicitly through the manual `Database migration`
 GitHub Actions workflow. Configure `DATABASE_URL` as a secret on the selected GitHub environment;
 the application does not migrate on startup.
+
+## Production
+
+[docs/production.md](docs/production.md) has the production settings, the launch steps
+and who does each one. At launch production serves only `edufurther_platform`'s bio tasks.
