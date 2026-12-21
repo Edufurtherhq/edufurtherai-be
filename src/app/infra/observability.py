@@ -4,6 +4,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from opentelemetry import context as otel_context
+
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -132,22 +134,29 @@ class LangfuseTracer:
         if self.client is None:
             return TraceHandle()
         try:
-            # No trace_context: given a trace id alone, the SDK invents a parent
-            # span that is never sent, and Langfuse then shows a stand-in root
-            # beside ai.execute. A true root span keeps one row per request;
-            # the request id stays findable in the metadata.
-            span = self.client.start_span(
-                name="ai.execute",
-                metadata={
-                    "request_id": request_id,
-                    "product_id": product_id,
-                    "feature_id": feature_id,
-                    "task": task,
-                    "model_policy_version": policy_version,
-                },
-                version=policy_version,
-            )
+            # A true root: no trace_context (given a trace id alone, the SDK
+            # invents a parent span that is never sent, and Langfuse shows a
+            # stand-in root beside ai.execute), and an empty OTel context, so a
+            # span some other instrumentation has open cannot adopt it.
+            token = otel_context.attach(otel_context.Context())
+            try:
+                span = self.client.start_span(
+                    name="ai.execute",
+                    metadata={
+                        "request_id": request_id,
+                        "product_id": product_id,
+                        "feature_id": feature_id,
+                        "task": task,
+                        "model_policy_version": policy_version,
+                    },
+                    version=policy_version,
+                )
+            finally:
+                otel_context.detach(token)
             trace_id = span.trace_id
+            # The trace id is random, so the log line is what ties a request
+            # id to its trace before the trace reference is stored.
+            logger.info("langfuse_trace_started request_id=%s trace_id=%s", request_id, trace_id)
             reference = self.client.get_trace_url(trace_id=trace_id)
             return TraceHandle(reference=reference, span=span, trace_id=trace_id)
         except Exception:

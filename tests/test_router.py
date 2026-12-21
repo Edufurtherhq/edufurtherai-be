@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -225,7 +226,7 @@ def test_langfuse_tracer_sends_metadata_without_payloads():
     assert client.flushed
 
 
-def test_the_execute_span_is_the_root_of_its_trace(monkeypatch):
+def test_the_execute_span_is_the_root_of_its_trace(monkeypatch, caplog):
     """With the real SDK: ai.execute has no parent, so Langfuse shows one
     trace row for it instead of a stand-in root plus the span. Nothing is
     sent: the host refuses connections and no span is flushed."""
@@ -238,13 +239,19 @@ def test_the_execute_span_is_the_root_of_its_trace(monkeypatch):
     )
     # The trace URL needs the project id, which the SDK fetches once.
     monkeypatch.setattr(client, "_get_project_id", lambda: "project-1")
-    trace = LangfuseTracer(client).start(
-        request_id="req-root",
-        product_id="edufurther_platform",
-        feature_id="profile",
-        task="bio_draft",
-        policy_version="v1",
-    )
+    tracer = LangfuseTracer(client)
+
+    def start():
+        return tracer.start(
+            request_id="req-root",
+            product_id="edufurther_platform",
+            feature_id="profile",
+            task="bio_draft",
+            policy_version="v1",
+        )
+
+    with caplog.at_level(logging.INFO, logger="app.infra.observability"):
+        trace = start()
     otel_span = trace.span._otel_span
     assert otel_span.parent is None
     assert trace.trace_id == format(otel_span.get_span_context().trace_id, "032x")
@@ -252,6 +259,14 @@ def test_the_execute_span_is_the_root_of_its_trace(monkeypatch):
     # The model call hangs under it, so the trace is one tree.
     generation = trace.start_generation("anthropic/x", 1).generation
     assert generation._otel_span.parent.span_id == otel_span.get_span_context().span_id
+    # The request id leads to the trace in the logs, and nothing else is logged.
+    assert f"request_id=req-root trace_id={trace.trace_id}" in caplog.text
+
+    # A span some other instrumentation has open does not adopt ai.execute.
+    with client.start_as_current_span(name="http-request"):
+        nested = start()
+    assert nested.span._otel_span.parent is None
+    assert nested.trace_id != trace.trace_id
 
 
 def test_langfuse_failure_does_not_raise():
