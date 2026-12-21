@@ -81,7 +81,8 @@ class EvalBudget:
         if scope := blocked_by(spend, caps_for(settings, EVAL_PRODUCT, self.task.value)):
             raise BudgetStop(scope)
 
-    async def record(self, billed: CompletionResult, model: str, *, input_ceiling: int) -> None:
+    async def record(self, billed: CompletionResult, model: str, *, input_ceiling: int) -> float:
+        """Charge one call against the caps and save it; the cost charged."""
         cost, _ = charge(
             billed.estimated_cost_usd,
             billed.input_tokens,
@@ -95,6 +96,7 @@ class EvalBudget:
         except Exception as exc:
             self.broken = "spend_not_saved"
             raise BudgetStop(self.broken) from exc
+        return cost
 
     async def _save(self, billed: CompletionResult, model: str, cost: float) -> None:
         """Through the router's own request path: a request row under the eval
@@ -151,6 +153,10 @@ class Run:
     scores: dict[str, dict[str, float]] = field(default_factory=dict)
     failures: dict[str, str] = field(default_factory=dict)
     url: str | None = None
+    model: str = ""
+    #: What the generations cost, without the judge: the price of the model
+    #: under test, per run.
+    generation_usd: float = 0.0
 
 
 def load_items(task: Task) -> list[dict[str, Any]]:
@@ -237,7 +243,7 @@ def run_label(
     model: str,
     judge_model: str | None,
 ) -> Run:
-    run = Run(prompt)
+    run = Run(prompt, model=model)
     keys = item_keys(items)
 
     async def generate(*, item: Any, **_: Any) -> Any:
@@ -253,7 +259,7 @@ def run_label(
                 max_tokens=POLICIES[task].max_output_tokens,
                 system_prompt=prompt.text,
             )
-            await budget.record(result, model, input_ceiling=ceiling)
+            run.generation_usd += await budget.record(result, model, input_ceiling=ceiling)
         except BudgetStop as exc:
             run.failures[key] = f"budget:{exc}"
             return None
@@ -261,7 +267,9 @@ def run_label(
             run.failures[key] = exc.category
             if exc.billed is not None:
                 try:
-                    await budget.record(exc.billed, model, input_ceiling=ceiling)
+                    run.generation_usd += await budget.record(
+                        exc.billed, model, input_ceiling=ceiling
+                    )
                 except BudgetStop as stop:
                     run.failures[key] = f"budget:{stop}"
             return None
@@ -382,6 +390,9 @@ def report(
             side: {
                 "label": run.prompt.label,
                 "version": run.prompt.version,
+                "model": run.model,
+                "generation_usd": round(run.generation_usd, 4),
+                "generation_usd_per_item": round(run.generation_usd / max(len(run.scores), 1), 5),
                 "failures": run.failures,
                 "url": run.url,
             }
@@ -397,7 +408,7 @@ def compare(client: Any, args: argparse.Namespace) -> int:
     if EVAL_PRODUCT not in settings.product_monthly_budgets:
         print(f'Set PRODUCT_MONTHLY_BUDGETS["{EVAL_PRODUCT}"] first: evals never run uncapped.')
         return 1
-    judge_model = None if args.no_judge else (settings.eval_judge_model or None)
+    judge_model = None if args.no_judge else (args.judge_model or settings.eval_judge_model or None)
     if not args.no_judge and judge_model is None:
         print("Set EVAL_JUDGE_MODEL, or pass --no-judge (then no verdict is given).")
         return 1
@@ -413,12 +424,20 @@ def compare(client: Any, args: argparse.Namespace) -> int:
     if not models:
         print(f"No model is configured for {task.value}.")
         return 1
+    # Only models the router would route this task to: a comparison is about
+    # what the router could serve, and an unrouted model has no agreed price.
+    base_model = args.baseline_model or models[0]
+    cand_model = args.candidate_model or models[0]
+    for chosen in (base_model, cand_model):
+        if chosen not in models:
+            print(f"{chosen} is not routed for {task.value}; routed: {', '.join(models)}.")
+            return 1
     baseline, candidate = (
         resolve(client, task, args.baseline),
         resolve(client, task, args.candidate),
     )
-    if baseline.version == candidate.version:
-        print(f"Both labels carry {baseline.version}: nothing to compare.")
+    if baseline.version == candidate.version and base_model == cand_model:
+        print(f"Both sides are {baseline.version} on {base_model}: nothing to compare.")
         return 1
     items = (
         [
@@ -436,12 +455,13 @@ def compare(client: Any, args: argparse.Namespace) -> int:
     provider = LiteLLMProvider()
     runs = [
         run_label(
-            client, provider, budget, task, prompt, items, model=models[0], judge_model=judge_model
+            client, provider, budget, task, prompt, items, model=model, judge_model=judge_model
         )
-        for prompt in (baseline, candidate)
+        for prompt, model in ((baseline, base_model), (candidate, cand_model))
     ]
     client.flush()
     out = report(task, *runs, judged=judge_model is not None, spent=budget.spent_usd)
+    out["judge_model"] = judge_model
     print(json.dumps(out, indent=2))
     return 0
 
@@ -469,6 +489,9 @@ def main(argv: list[str]) -> int:
     cmp_cmd.add_argument("--task", required=True, choices=[t.value for t in DATASETS])
     cmp_cmd.add_argument("--baseline", default="production")
     cmp_cmd.add_argument("--candidate", required=True)
+    cmp_cmd.add_argument("--baseline-model", help="a model routed for the task; default the first")
+    cmp_cmd.add_argument("--candidate-model", help="a model routed for the task; default the first")
+    cmp_cmd.add_argument("--judge-model", help="overrides EVAL_JUDGE_MODEL for this run")
     cmp_cmd.add_argument("--no-judge", action="store_true", help="code scores only, no verdict")
     cmp_cmd.add_argument("--local", action="store_true", help="use the local file, not Langfuse")
     cmp_cmd.add_argument(

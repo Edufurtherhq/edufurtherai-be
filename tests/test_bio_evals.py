@@ -387,6 +387,9 @@ def _args():
         no_judge=False,
         local=True,
         allow_memory_store=True,
+        baseline_model=None,
+        candidate_model=None,
+        judge_model=None,
     )
 
 
@@ -927,3 +930,82 @@ def test_every_forbidden_phrase_is_caught_in_a_bio_that_contains_it(task):
         for phrase in row["expected"]["must_not_mention"]:
             assert scorers.mentions(f"I am here.{phrase} I am.", phrase), (row["id"], phrase)
             assert scorers.mentions(f"I am {phrase} here.", phrase), (row["id"], phrase)
+
+
+def _compare_spy(monkeypatch, routed):
+    """compare() with the model routing and the runs replaced, recording what
+    each side was run with."""
+    from pydantic import SecretStr
+
+    import app.main
+
+    monkeypatch.setattr(app.main, "ordered_models", lambda task: routed)
+    monkeypatch.setattr(experiment.settings, "database_url", SecretStr(""))
+    monkeypatch.setattr(experiment, "LiteLLMProvider", lambda: None)
+    seen = []
+
+    def fake_run(client, provider, budget, task, prompt, items, *, model, judge_model):
+        seen.append((prompt.version, model, judge_model))
+        return experiment.Run(prompt, model=model, generation_usd=0.01)
+
+    monkeypatch.setattr(experiment, "run_label", fake_run)
+    return seen
+
+
+class CompareClient(PromptClient):
+    def flush(self):
+        pass
+
+
+def test_compare_runs_one_prompt_on_two_routed_models(capped, monkeypatch, capsys):
+    seen = _compare_spy(monkeypatch, ["sonnet", "haiku"])
+    prod = Found(SYSTEM_PROMPTS[TASK], "bio_draft-v2")
+    args = _args()
+    args.candidate, args.baseline_model, args.candidate_model = "production", "sonnet", "haiku"
+    args.judge_model = "other-judge"
+    assert experiment.compare(CompareClient({"production": prod}), args) == 0
+    assert seen == [
+        ("bio_draft-v2", "sonnet", "other-judge"),
+        ("bio_draft-v2", "haiku", "other-judge"),
+    ]
+    printed = capsys.readouterr().out
+    out = json.loads(printed[printed.index("{") :])
+    assert out["runs"]["baseline"]["model"] == "sonnet"
+    assert out["runs"]["candidate"]["model"] == "haiku"
+    assert out["runs"]["candidate"]["generation_usd"] == 0.01
+    assert out["judge_model"] == "other-judge"
+
+
+def test_compare_defaults_both_sides_to_the_first_routed_model(capped, monkeypatch):
+    seen = _compare_spy(monkeypatch, ["sonnet", "haiku"])
+    client = CompareClient(
+        {
+            "production": Found(SYSTEM_PROMPTS[TASK], "bio_draft-v2"),
+            "candidate": Found(SYSTEM_PROMPTS[TASK] + " Be warm.", "bio_draft-v3"),
+        }
+    )
+    assert experiment.compare(client, _args()) == 0
+    assert [model for _, model, _ in seen] == ["sonnet", "sonnet"]
+
+
+def test_compare_refuses_a_model_the_task_is_not_routed_to(capped, monkeypatch, capsys):
+    seen = _compare_spy(monkeypatch, ["sonnet", "haiku"])
+    args = _args()
+    args.candidate_model = "some/other-model"
+    prod = Found(SYSTEM_PROMPTS[TASK], "bio_draft-v2")
+    assert experiment.compare(CompareClient({"production": prod, "candidate": prod}), args) == 1
+    assert "not routed" in capsys.readouterr().out
+    assert seen == []
+
+
+def test_generation_cost_is_counted_per_run_without_the_judge(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    ghana = "I am from Ghana."
+    provider = Provider({("m", "Ghana"): {"text": ghana}, ("j", ghana): GOOD_JUDGE})
+    budget = experiment.EvalBudget(MemoryStore(), TASK)
+    run = experiment.run_label(
+        Client(), provider, budget, TASK, PROMPT, [_item("a", "Ghana")], model="m", judge_model="j"
+    )
+    assert run.model == "m"
+    assert run.generation_usd == pytest.approx(0.0001)
+    assert budget.spent_usd == pytest.approx(0.0002)
