@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "evaluations"))
 
 import bio_scorers as scorers  # noqa: E402
 import experiment  # noqa: E402
-import judge  # noqa: E402
 
+from app.domain import judge  # noqa: E402
 from app.domain.ai_router import (  # noqa: E402
     MAX_BIO_CHARS,
     POLICIES,

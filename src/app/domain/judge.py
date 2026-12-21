@@ -1,10 +1,11 @@
 """LLM-as-a-judge for the bio tasks: a second model rates one bio against its source.
 
-The judge is sent only the synthetic source and the bio, through the router's
-own provider (`LiteLLMProvider.complete` with the task's rubric as the system
-prompt), so its key handling, error categories and billing are the router's.
-Its reply is model output and is read as hostile: anything but the rubric's
-integers from 1 to 5 is no score at all, never a guess.
+One copy, used by the prompt experiments (evaluations/experiment.py) and by the
+router's live judge (infra/judge.py). The judge is sent only the source and the
+bio, through the router's own provider (`LiteLLMProvider.complete` with the
+task's rubric as the system prompt), so its key handling, error categories and
+billing are the router's. Its reply is model output and is read as hostile:
+anything but the rubric's integers from 1 to 5 is no score at all, never a guess.
 """
 
 from __future__ import annotations
@@ -13,6 +14,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.domain.ai_router import POLICIES, Task
+
+#: A judge reply that can't be read is asked for once more, when a second try
+#: can help: well-formed JSON without four ratings from 1 to 5, or a provider
+#: error the router itself marks retryable (a timeout, a rate limit). Errors the
+#: router calls final, including a reply that is not JSON at all, follow its
+#: rule and are not retried. One stray failure would otherwise block the
+#: whole comparison. Each try is checked against the caps and charged.
+JUDGE_ATTEMPTS = 2
 
 
 @dataclass(frozen=True)

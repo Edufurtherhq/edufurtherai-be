@@ -32,19 +32,19 @@ from typing import Any
 from uuid import uuid4
 
 from bio_scorers import CODE_SCORES, JUDGE_SCORE, bio_text, means, score_bio, verdict
-from judge import RUBRICS, judge_source
 from langfuse import Evaluation
 from langfuse.api import NotFoundError
 
 from app.core.config import settings
-from app.domain.ai_router import POLICIES, CompletionResult, ProviderError, Task
-from app.domain.budget import blocked_by, caps_for, charge, log_crossings
+from app.domain.ai_router import POLICIES, ProviderError, Task
+from app.domain.judge import RUBRICS
 from app.infra.database import create_database
+from app.infra.judge import EVAL_PRODUCT, BudgetStop, judge
+from app.infra.judge import JudgeBudget as EvalBudget
 from app.infra.prompts import check_langfuse_prompt, prompt_name
 from app.infra.providers import LiteLLMProvider, request_bytes
 from app.infra.store import MemoryStore, PostgresStore
 
-EVAL_PRODUCT = "router_evals"
 DATASETS = {
     task: Path(__file__).parent / "datasets" / f"{task.value}.jsonl"
     for task in (Task.BIO_DRAFT, Task.BIO_IMPROVE)
@@ -56,87 +56,6 @@ def eval_store() -> MemoryStore | PostgresStore:
     across runs; unpooled, because each run has its own event loop."""
     url = settings.database_url.get_secret_value()
     return PostgresStore(create_database(url, pooled=False)[1]) if url else MemoryStore()
-
-
-class BudgetStop(Exception):
-    """The eval cap, or a cap above it, is reached, or spend could not be saved."""
-
-
-@dataclass
-class EvalBudget:
-    """The router's own budget rule and store, for the eval caller."""
-
-    store: Any
-    task: Task
-    spent_usd: float = 0.0
-    #: Set when spend could not be saved: every later call is refused, because
-    #: a cap that cannot count is no cap.
-    broken: str | None = None
-
-    async def check(self) -> None:
-        if self.broken:
-            raise BudgetStop(self.broken)
-        now = datetime.now(UTC)
-        spend = await self.store.spend(EVAL_PRODUCT, self.task.value, now)
-        if scope := blocked_by(spend, caps_for(settings, EVAL_PRODUCT, self.task.value)):
-            raise BudgetStop(scope)
-
-    async def record(self, billed: CompletionResult, model: str, *, input_ceiling: int) -> float:
-        """Charge one call against the caps and save it; the cost charged."""
-        cost, _ = charge(
-            billed.estimated_cost_usd,
-            billed.input_tokens,
-            billed.output_tokens,
-            input_ceiling=input_ceiling,
-            output_ceiling=POLICIES[self.task].max_output_tokens,
-        )
-        self.spent_usd += cost
-        try:
-            await self._save(billed, model, cost)
-        except Exception as exc:
-            self.broken = "spend_not_saved"
-            raise BudgetStop(self.broken) from exc
-        return cost
-
-    async def _save(self, billed: CompletionResult, model: str, cost: float) -> None:
-        """Through the router's own request path: a request row under the eval
-        caller (Postgres needs it as the usage row's parent), the usage, then
-        the request settled, as the execute loop does."""
-        request_id = f"eval_{uuid4().hex}"
-        payload = {
-            "feature_id": "prompt_experiment",
-            "task": self.task.value,
-            "taskrelation_id": request_id,
-        }
-        if isinstance(self.store, PostgresStore):
-            await self.store.claim(
-                EVAL_PRODUCT, request_id, payload, request_id, settings.model_policy_version
-            )
-        await self.store.record_usage(
-            {
-                "request_id": request_id,
-                "product_id": EVAL_PRODUCT,
-                "task": self.task.value,
-                "provider": model.split("/", 1)[0],
-                "model": model,
-                "input_tokens": billed.input_tokens,
-                "output_tokens": billed.output_tokens,
-                "estimated_cost_usd": cost,
-                "attempts": 1,
-                "budget_usd": caps_for(settings, EVAL_PRODUCT, self.task.value).task_day,
-            },
-            datetime.now(UTC),
-        )
-        await self.store.put(EVAL_PRODUCT, request_id, payload, {"status": "completed"})
-        now = datetime.now(UTC)
-        spent = await self.store.spend(EVAL_PRODUCT, self.task.value, now)
-        log_crossings(
-            spent,
-            cost,
-            caps_for(settings, EVAL_PRODUCT, self.task.value),
-            product=EVAL_PRODUCT,
-            task=self.task.value,
-        )
 
 
 @dataclass
@@ -297,7 +216,7 @@ def run_label(
                 scores.update({f"judge_{name}": 0.0 for name in RUBRICS[task].ratings})
             else:
                 try:
-                    judged = await _judge(provider, budget, task, input, text, judge_model)
+                    judged = await judge(provider, budget, task, input, text, judge_model)
                 except BudgetStop as exc:
                     run.failures[key] = f"budget:{exc}"
                     return []
@@ -335,53 +254,6 @@ def run_label(
         if key not in run.scores and key not in run.failures:
             run.failures[key] = "not_scored"
     return run
-
-
-#: A judge reply that can't be read is asked for once more, when a second try
-#: can help: well-formed JSON without four ratings from 1 to 5, or a provider
-#: error the router itself marks retryable (a timeout, a rate limit). Errors the
-#: router calls final, including a reply that is not JSON at all, follow its
-#: rule and are not retried. One stray failure would otherwise block the
-#: whole comparison. Each try is checked against the caps and charged.
-JUDGE_ATTEMPTS = 2
-
-
-async def _judge(
-    provider: Any, budget: EvalBudget, task: Task, facts: Any, text: str, model: str
-) -> dict[str, float] | None:
-    """The judge's scores, or None. A cap reached raises BudgetStop, so the
-    item reports the budget stop and nothing more is tried."""
-    for _ in range(JUDGE_ATTEMPTS):
-        scores, worth_retrying = await _judge_once(provider, budget, task, facts, text, model)
-        if scores is not None or not worth_retrying:
-            return scores
-    return None
-
-
-async def _judge_once(
-    provider: Any, budget: EvalBudget, task: Task, facts: Any, text: str, model: str
-) -> tuple[dict[str, float] | None, bool]:
-    """One judge call: its scores, and whether another try could help."""
-    rubric = RUBRICS[task]
-    source = judge_source(facts if isinstance(facts, dict) else {}, text)
-    ceiling = request_bytes(rubric.prompt, source)
-    await budget.check()
-    try:
-        result = await provider.complete(
-            task=task,
-            source_data=source,
-            model=model,
-            max_tokens=rubric.max_tokens,
-            system_prompt=rubric.prompt,
-        )
-    except ProviderError as exc:
-        if exc.billed is not None:
-            await budget.record(exc.billed, model, input_ceiling=ceiling)
-        return None, exc.retryable
-    await budget.record(result, model, input_ceiling=ceiling)
-    scores = rubric.parse(result.output)
-    # Well-formed JSON without valid ratings is worth one more try.
-    return scores, scores is None
 
 
 def report(
