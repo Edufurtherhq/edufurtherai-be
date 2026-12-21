@@ -153,6 +153,10 @@ class LangfuseTracer:
                 )
             finally:
                 otel_context.detach(token)
+            # Langfuse names the trace after its root span unless told, so the
+            # trace and ai.execute showed as two "ai.execute" rows. The task
+            # names the trace instead: bio_draft > ai.execute > model-call.
+            span.update_trace(name=task)
             trace_id = span.trace_id
             # The trace id is random, so the log line is what ties a request
             # id to its trace before the trace reference is stored.

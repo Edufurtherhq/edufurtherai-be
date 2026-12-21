@@ -200,6 +200,8 @@ def test_langfuse_tracer_sends_metadata_without_payloads():
     tracer.flush()
     assert trace.reference == "https://langfuse.example/trace/trace-id"
     assert "trace_context" not in client.span_kwargs
+    # The trace is named after the task, apart from its ai.execute span.
+    assert client.span.trace == {"name": "scholarship_extraction"}
     assert client.span_kwargs["metadata"] == {
         "request_id": "req-1",
         "product_id": "scholarship_finder",
@@ -254,6 +256,7 @@ def test_the_execute_span_is_the_root_of_its_trace(monkeypatch, caplog):
         trace = start()
     otel_span = trace.span._otel_span
     assert otel_span.parent is None
+    assert otel_span.attributes["langfuse.trace.name"] == "bio_draft"
     assert trace.trace_id == format(otel_span.get_span_context().trace_id, "032x")
     assert trace.reference is not None and trace.reference.endswith(trace.trace_id)
     # The model call hangs under it, so the trace is one tree.

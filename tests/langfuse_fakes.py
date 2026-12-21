@@ -27,6 +27,10 @@ class FakeSpan:
         self.metadata: dict[str, Any] | None = None
         self.ended = False
         self.generation: FakeGeneration | None = None
+        self.trace: dict[str, Any] = {}
+
+    def update_trace(self, **kwargs: Any) -> None:
+        self.trace.update(kwargs)
 
     def update(self, *, metadata: dict[str, Any]) -> None:
         self.metadata = metadata
