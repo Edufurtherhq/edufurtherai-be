@@ -1,5 +1,5 @@
 import math
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -93,7 +93,7 @@ class Settings(BaseSettings):
         return budgets
 
     @model_validator(mode="after")
-    def require_a_live_judge_model(self) -> Settings:
+    def require_a_live_judge_model(self) -> Self:
         # A sample rate with no model would silently judge nothing.
         if self.live_judge_sample_rate > 0 and not self.live_judge_model.strip():
             raise ValueError("LIVE_JUDGE_MODEL is required when LIVE_JUDGE_SAMPLE_RATE is above 0")
