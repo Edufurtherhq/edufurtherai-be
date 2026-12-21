@@ -6,7 +6,7 @@ repair and validation the router applies (`normalize_output`,
 `validate_candidate`), so a score never disagrees with what a caller would
 have received. A reply the router would refuse scores 0 on everything.
 
-The judge's scores (`judge.py`) sit beside these. `verdict` compares two
+The judge's scores (`app/domain/judge.py`) sit beside these. `verdict` compares two
 runs: a candidate wins only if no item failed in either run, it is no worse
 on any code score, and it is better on the judge's overall score.
 """

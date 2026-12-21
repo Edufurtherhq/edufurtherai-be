@@ -93,7 +93,7 @@ Scores, all from 0 to 1:
 - Code scores, free: `valid` (the router would accept it), `clean_first_time` (no em
   dash or emoji needed repair), `facts_covered`, `nothing_forbidden`, `first_person`,
   `no_placeholder` and `within_length`.
-- Judge scores (`judge.py`, one rubric per task in `RUBRICS`): for `bio_draft`
+- Judge scores (`src/app/domain/judge.py`, one rubric per task in `RUBRICS`, the same copy the router's live judge uses): for `bio_draft`
   (`bio_draft_judge-v1`) `judge_faithful`, `judge_voice`, `judge_useful` and
   `judge_overall`; for `bio_improve` (`bio_improve_judge-v1`) `judge_faithful` (keeps every
   fact they wrote, adds none), `judge_voice` (still them, first person), `judge_improved`
@@ -111,8 +111,8 @@ replaces `EVAL_JUDGE_MODEL` for one run. Models are compared on one prompt versi
 both would mix their effects), and the report then gives `model_verdict` instead of a promotion:
 `prefer_candidate_model`, `prefer_baseline_model`, `no_clear_difference` (the promotion rule
 applied both ways, so the order of the sides does not matter) or `undecided` (no judge, or a
-failed item). `--judge-model` must be `EVAL_JUDGE_MODEL` or a model routed for the task. with
-`judge_in_contest` set when the judge is one of the two models. A model judging its own
+failed item). `--judge-model` must be `EVAL_JUDGE_MODEL` or a model routed for the task. The report sets
+`judge_in_contest` when the judge is one of the two models. A model judging its own
 output tends to favour it, so run the comparison once with each model as `--judge-model` and
 trust only a verdict both runs agree on; changing `ROUTING_POLICY` stays the owner's call.
 Each run reports `generation_usd`, the generations charged and the cost per generation,

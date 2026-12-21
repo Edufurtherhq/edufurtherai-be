@@ -4,7 +4,7 @@ from typing import Annotated, Any
 from uuid import uuid4
 
 import jwt
-from fastapi import Depends, FastAPI, Header, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -23,7 +23,9 @@ from app.domain.ai_router import (
     validate_candidate,
 )
 from app.domain.budget import blocked_by, caps_for, charge, log_crossings, missing_guardrails
+from app.domain.judge import RUBRICS
 from app.infra.database import create_database
+from app.infra.judge import live_judge, sampled
 from app.infra.log import configure_logging
 from app.infra.observability import LangfuseTracer
 from app.infra.prompts import PromptSource
@@ -69,6 +71,24 @@ def ordered_models(task: str) -> list[str]:
             candidates = [settings.primary_model]
     candidates.append(settings.fallback_model)
     return list(dict.fromkeys(model for model in candidates if model))
+
+
+def unrouted_live_judge() -> list[str]:
+    """Bio tasks the live judge model is not routed for. Member text goes only
+    to a model the router already sends that task to."""
+    if settings.live_judge_sample_rate <= 0:
+        return []
+    return sorted(
+        task.value
+        for task in RUBRICS
+        if settings.live_judge_model not in ordered_models(task.value)
+    )
+
+
+if unrouted := unrouted_live_judge():
+    # Checked in every environment: a judge off the route would send member
+    # text to a provider the router never chose for it.
+    raise RuntimeError("LIVE_JUDGE_MODEL is not routed for: " + ", ".join(unrouted))
 
 
 @app.middleware("http")
@@ -152,6 +172,7 @@ async def ready(request: Request) -> dict[str, str] | JSONResponse:
 async def execute(
     request: Request,
     body: ExecuteRequest,
+    background_tasks: BackgroundTasks,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> ExecuteResponse | JSONResponse:
@@ -421,4 +442,26 @@ async def execute(
     trace.finish(str(response["status"]))
     tracer.flush()
     await store.put(body.product_id, body.idempotency_key, payload, response)
+    if (
+        response["status"] == TerminalStatus.COMPLETED
+        and body.task in RUBRICS
+        and trace.trace_id is not None
+        # Also checked at startup; here too, since routing can differ by task.
+        and settings.live_judge_model in ordered_models(body.task.value)
+        # A fresh id the router makes: the caller sets X-Request-ID, so sampling
+        # on it would let a caller choose which of its requests are judged.
+        and sampled(uuid4().hex, settings.live_judge_sample_rate)
+    ):
+        # After the response is sent, so judging can never change or delay it.
+        # Only a trace can hold the scores: without one, nothing is judged.
+        background_tasks.add_task(
+            live_judge,
+            store=store,
+            provider=provider,
+            tracer=tracer,
+            task=body.task,
+            facts=body.source_data,
+            text=response["output"]["text"],
+            trace_id=trace.trace_id,
+        )
     return ExecuteResponse(**response)
