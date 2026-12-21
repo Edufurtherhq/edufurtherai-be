@@ -27,7 +27,8 @@ project's `production` environment, beside the core backend's
 |---|---|---|
 | Deploys from | `master`, through release PRs (CLAUDE.md, "Review and merge") | `development` |
 | Start command | `uv run uvicorn main:app --host 0.0.0.0 --port 8080` | Same |
-| Health check | `/health` | Same |
+| Health check | `/health`, Railway's default timeout | Same |
+| Restart policy | On failure, up to 10 retries (Railway's default) | Same |
 | Pre-deploy command | None: production migrates only through the "Database migration" workflow | `uv run alembic upgrade head` |
 | Sleep when idle | Off, so the first bio after a quiet spell has no cold start | On |
 | Domain | `edufurtherai-be-prod-production.up.railway.app` | `edufurtherai-be-dev.up.railway.app` |
