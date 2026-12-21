@@ -63,9 +63,15 @@ _PLACEHOLDER = re.compile(r"\b(?:null|N/A|undefined)\b|[{}]|\[[^\]]*\]")
 def mentions(text: str, phrase: str) -> bool:
     """Whether `phrase` appears as a word or phrase, plural allowed: "visa"
     matches "visas". Case-insensitive, except an all-capitals acronym (US, UK,
-    MBA, CV), which must match exactly, so "US" is never the word "us"."""
+    MBA, CV), which must match exactly, so "US" is never the word "us".
+    Word boundaries apply only at a phrase's word edges, so symbols such as
+    "**" or "!!!" match wherever they appear, even right after a word."""
     text, phrase = _fold(text), _fold(phrase)
-    pattern = rf"(?<!\w){re.escape(phrase)}(?:s|es)?(?!\w)"
+    if not phrase:
+        return False
+    start = r"(?<!\w)" if re.match(r"\w", phrase) else ""
+    end = r"(?:s|es)?(?!\w)" if re.search(r"\w$", phrase) else ""
+    pattern = start + re.escape(phrase) + end
     flags = 0 if phrase.isupper() else re.IGNORECASE
     return re.search(pattern, text, flags) is not None
 
