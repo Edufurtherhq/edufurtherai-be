@@ -262,7 +262,10 @@ def run_label(
                 max_tokens=POLICIES[task].max_output_tokens,
                 system_prompt=prompt.text,
             )
-            run.generation_usd += await budget.record(result, model, input_ceiling=ceiling)
+            # Await first, then add: two items run at once, and += across an await
+            # would lose one item's cost.
+            cost = await budget.record(result, model, input_ceiling=ceiling)
+            run.generation_usd += cost
             run.generations += 1
         except BudgetStop as exc:
             run.failures[key] = f"budget:{exc}"
@@ -271,9 +274,8 @@ def run_label(
             run.failures[key] = exc.category
             if exc.billed is not None:
                 try:
-                    run.generation_usd += await budget.record(
-                        exc.billed, model, input_ceiling=ceiling
-                    )
+                    cost = await budget.record(exc.billed, model, input_ceiling=ceiling)
+                    run.generation_usd += cost
                     run.generations += 1
                 except BudgetStop as stop:
                     run.failures[key] = f"budget:{stop}"

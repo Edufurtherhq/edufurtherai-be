@@ -1126,3 +1126,42 @@ def test_the_model_verdict_is_symmetric_and_undecided_on_thin_evidence(
         _model_run("haiku", cand, failures), _model_run("sonnet", base), judged=judged
     )
     assert back == swapped.get(expected, expected)
+
+
+class ConcurrentClient(Client):
+    """Runs every item at once, as the SDK's max_concurrency allows."""
+
+    def run_experiment(self, *, data, task, evaluators, **kwargs):
+        self.experiments.append(kwargs)
+
+        async def go():
+            await asyncio.gather(*(task(item=item) for item in data))
+
+        asyncio.run(go())
+        return Namespace(dataset_run_url=None)
+
+
+def test_generation_cost_keeps_every_item_when_items_run_at_once(capped, monkeypatch):
+    monkeypatch.setattr(experiment.settings, "product_monthly_budgets", {"router_evals": 5.0})
+    record = experiment.EvalBudget.record
+
+    async def slow_record(self, *args, **kwargs):
+        await asyncio.sleep(0)  # yield as a real store write does
+        return await record(self, *args, **kwargs)
+
+    monkeypatch.setattr(experiment.EvalBudget, "record", slow_record)
+    provider = Provider(
+        {("m", place): {"text": f"I am from {place}."} for place in ("Ghana", "Togo")}
+    )
+    run = experiment.run_label(
+        ConcurrentClient(),
+        provider,
+        experiment.EvalBudget(MemoryStore(), TASK),
+        TASK,
+        PROMPT,
+        [_item("a", "Ghana"), _item("b", "Togo")],
+        model="m",
+        judge_model=None,
+    )
+    assert run.generations == 2
+    assert run.generation_usd == pytest.approx(0.0002)
