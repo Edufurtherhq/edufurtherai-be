@@ -178,7 +178,11 @@ With `LIVE_JUDGE_SAMPLE_RATE` above 0, the router rates that share of completed
 `bio_draft` and `bio_improve` requests with `LIVE_JUDGE_MODEL`, using the same rubric
 as the prompt experiments (`src/app/domain/judge.py`). The rating runs after the
 response is sent, so it never changes or delays it, and any failure is dropped and
-logged by type only. Which requests are sampled is decided by a hash of the request id.
+logged by type only. Which requests are sampled is decided by an id the router makes per
+request, never the caller's `X-Request-ID`, so a caller can't choose what is judged.
+`LIVE_JUDGE_MODEL` must be a model both bio tasks are routed to (`ROUTING_POLICY`), or the
+router refuses to start: member text only goes to a model already chosen for it. If a
+judge call's spend can't be saved, live judging stops until the router restarts.
 
 - **Spend:** every judge call is checked and charged as `router_evals`, never as the
   caller, so judging can't use a product's cap. In production, a rate above 0 needs

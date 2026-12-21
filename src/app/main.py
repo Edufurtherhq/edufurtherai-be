@@ -73,6 +73,24 @@ def ordered_models(task: str) -> list[str]:
     return list(dict.fromkeys(model for model in candidates if model))
 
 
+def unrouted_live_judge() -> list[str]:
+    """Bio tasks the live judge model is not routed for. Member text goes only
+    to a model the router already sends that task to."""
+    if settings.live_judge_sample_rate <= 0:
+        return []
+    return sorted(
+        task.value
+        for task in RUBRICS
+        if settings.live_judge_model not in ordered_models(task.value)
+    )
+
+
+if unrouted := unrouted_live_judge():
+    # Checked in every environment: a judge off the route would send member
+    # text to a provider the router never chose for it.
+    raise RuntimeError("LIVE_JUDGE_MODEL is not routed for: " + ", ".join(unrouted))
+
+
 @app.middleware("http")
 async def request_context(request: Request, call_next: Any) -> JSONResponse:
     inbound = request.headers.get("X-Request-ID", "")
@@ -428,7 +446,11 @@ async def execute(
         response["status"] == TerminalStatus.COMPLETED
         and body.task in RUBRICS
         and trace.trace_id is not None
-        and sampled(request_id, settings.live_judge_sample_rate)
+        # Also checked at startup; here too, since routing can differ by task.
+        and settings.live_judge_model in ordered_models(body.task.value)
+        # A fresh id the router makes: the caller sets X-Request-ID, so sampling
+        # on it would let a caller choose which of its requests are judged.
+        and sampled(uuid4().hex, settings.live_judge_sample_rate)
     ):
         # After the response is sent, so judging can never change or delay it.
         # Only a trace can hold the scores: without one, nothing is judged.

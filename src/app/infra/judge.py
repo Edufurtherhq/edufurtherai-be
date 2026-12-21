@@ -148,10 +148,21 @@ async def judge_once(
     return scores, scores is None
 
 
+#: One live judge budget per store and task for the process, so a spend that
+#: could not be saved stops every later live judge call, not just this one.
+_LIVE_BUDGETS: dict[tuple[int, Task], JudgeBudget] = {}
+
+
+def _live_budget(store: Any, task: Task) -> JudgeBudget:
+    key = (id(store), task)
+    if key not in _LIVE_BUDGETS:
+        _LIVE_BUDGETS[key] = JudgeBudget(store, task, feature_id="live_judge")
+    return _LIVE_BUDGETS[key]
+
+
 def sampled(request_id: str, rate: float) -> bool:
-    """Whether this request is in the live judge's sample. Decided by the
-    request id, so the share is exact over many requests and a test can
-    predict it, with no random state."""
+    """Whether this request is in the live judge's sample, by a hash of an id.
+    Pass an id the router made, never one the caller sent."""
     if rate <= 0:
         return False
     digest = hashlib.sha256(request_id.encode()).digest()
@@ -175,7 +186,7 @@ async def live_judge(
     Logs and scores carry no text: only the task, a reason or an error type.
     """
     model = settings.live_judge_model
-    budget = JudgeBudget(store, task, feature_id="live_judge")
+    budget = _live_budget(store, task)
     try:
         scores = await judge(provider, budget, task, facts, text, model)
     except BudgetStop as exc:

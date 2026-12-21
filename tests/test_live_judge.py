@@ -6,6 +6,7 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
+import app.infra.judge as infra_judge
 import app.main as main
 from app.core.config import Settings
 from app.domain.ai_router import CompletionResult, ProviderError
@@ -61,6 +62,8 @@ def live(monkeypatch):
     provider that answers the bio and the judge apart by system prompt."""
     monkeypatch.setattr(settings, "allow_unauthenticated_development", True)
     monkeypatch.setattr(settings, "primary_model", "anthropic/writer")
+    monkeypatch.setattr(settings, "fallback_model", "anthropic/judge")
+    monkeypatch.setattr(infra_judge, "_LIVE_BUDGETS", {})
     monkeypatch.setattr(settings, "live_judge_sample_rate", 1.0)
     monkeypatch.setattr(settings, "live_judge_model", "anthropic/judge")
     monkeypatch.setattr(settings, "product_monthly_budgets", {EVAL_PRODUCT: 5.0})
@@ -170,7 +173,8 @@ def test_only_completed_bios_with_a_trace_are_judged(live, monkeypatch):
 
     monkeypatch.setattr(provider, "complete", unusable)
     assert post("live-review").json()["status"] != "completed"
-    assert [c[0] for c in calls] == ["write"] and client.scores == []
+    # Both routed models tried to write; neither answer was judged.
+    assert {c[0] for c in calls} == {"write"} and client.scores == []
 
 
 def test_a_task_without_a_rubric_is_never_judged(live, monkeypatch):
@@ -269,3 +273,58 @@ def test_production_needs_the_eval_caps_when_the_live_judge_is_on():
         }
     )
     assert missing_guardrails(capped) == []
+
+
+def test_a_judge_model_off_the_route_is_refused(live, monkeypatch):
+    client, calls = live
+    monkeypatch.setattr(settings, "fallback_model", "")  # judge no longer routed
+    assert main.unrouted_live_judge() == ["bio_draft", "bio_improve"]
+    assert post("live-unrouted").json()["status"] == "completed"
+    assert [c[0] for c in calls] == ["write"] and client.scores == []
+    monkeypatch.setattr(settings, "fallback_model", "anthropic/judge")
+    assert main.unrouted_live_judge() == []
+    monkeypatch.setattr(settings, "live_judge_sample_rate", 0.0)
+    monkeypatch.setattr(settings, "fallback_model", "")
+    assert main.unrouted_live_judge() == []  # off, nothing to check
+
+
+def test_the_sample_never_uses_the_callers_request_id(live, monkeypatch):
+    seen = []
+    monkeypatch.setattr(main, "sampled", lambda request_id, rate: seen.append(request_id))
+    TestClient(app).post(
+        "/api/v1/internal/ai/execute",
+        json={
+            "product_id": "edufurther_platform",
+            "feature_id": "profile",
+            "task": "bio_draft",
+            "taskrelation_id": "profile-1",
+            "idempotency_key": "live-chosen-id",
+            "source_data": FACTS,
+        },
+        headers={"Idempotency-Key": "live-chosen-id", "X-Request-ID": "caller-chosen"},
+    )
+    assert len(seen) == 1 and seen[0] != "caller-chosen" and len(seen[0]) == 32
+
+
+def test_spend_that_could_not_be_saved_stops_later_live_judging(live, monkeypatch, caplog):
+    client, calls = live
+    record_usage = store.record_usage
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("store down")
+
+    async def judge_usage(usage, *args, **kwargs):
+        # Only the judge's usage row fails; the member's bio is recorded.
+        if usage["product_id"] == EVAL_PRODUCT:
+            return await broken()
+        return await record_usage(usage, *args, **kwargs)
+
+    monkeypatch.setattr(store, "record_usage", judge_usage)
+    with caplog.at_level(logging.INFO):
+        post("live-unsaved-1")
+    assert "spend_not_saved" in caplog.text
+    monkeypatch.setattr(store, "record_usage", record_usage)  # the store is back
+    calls.clear()
+    post("live-unsaved-2")
+    assert [c[0] for c in calls] == ["write"]  # no further judge call this process
+    assert client.scores == []
