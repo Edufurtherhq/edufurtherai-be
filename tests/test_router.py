@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+from langfuse_fakes import FakeLangfuse, FakeSpan
 
 from app.core.config import ServiceCaller, TaskRoutingPolicy
 from app.domain.ai_router import CompletionResult, ProviderError, Task
@@ -178,54 +179,7 @@ def test_routing_policy_rejects_duplicate_models():
 
 
 def test_langfuse_tracer_sends_metadata_without_payloads():
-    class Span:
-        def __init__(self):
-            self.metadata = None
-            self.ended = False
-            self.generation = None
-
-        def update(self, *, metadata):
-            self.metadata = metadata
-
-        def end(self):
-            self.ended = True
-
-        def start_observation(self, **kwargs):
-            self.generation = Generation(**kwargs)
-            return self.generation
-
-    class Generation:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-            self.updated = None
-            self.ended = False
-
-        def update(self, **kwargs):
-            self.updated = kwargs
-
-        def end(self):
-            self.ended = True
-
-    class Client:
-        def __init__(self):
-            self.span = Span()
-            self.kwargs = None
-            self.flushed = False
-
-        def create_trace_id(self, *, seed):
-            return "trace-id"
-
-        def start_span(self, **kwargs):
-            self.kwargs = kwargs
-            return self.span
-
-        def get_trace_url(self, *, trace_id):
-            return "https://langfuse.example/trace/trace-id"
-
-        def flush(self):
-            self.flushed = True
-
-    client = Client()
+    client = FakeLangfuse()
     tracer = LangfuseTracer(client)
     trace = tracer.start(
         request_id="req-1",
@@ -244,15 +198,16 @@ def test_langfuse_tracer_sends_metadata_without_payloads():
     )
     tracer.flush()
     assert trace.reference == "https://langfuse.example/trace/trace-id"
-    assert client.kwargs["metadata"] == {
+    assert "trace_context" not in client.span_kwargs
+    assert client.span_kwargs["metadata"] == {
         "request_id": "req-1",
         "product_id": "scholarship_finder",
         "feature_id": "extract",
         "task": "scholarship_extraction",
         "model_policy_version": "v1",
     }
-    assert "source_data" not in client.kwargs
-    assert "output" not in client.kwargs
+    assert "source_data" not in client.span_kwargs
+    assert "output" not in client.span_kwargs
     assert client.span.metadata == {"status": "completed"}
     assert client.span.ended
     assert client.span.generation.kwargs == {
@@ -270,18 +225,44 @@ def test_langfuse_tracer_sends_metadata_without_payloads():
     assert client.flushed
 
 
-def test_langfuse_failure_does_not_raise():
-    class BrokenClient:
-        def create_trace_id(self, *, seed):
-            raise RuntimeError("telemetry unavailable")
+def test_the_execute_span_is_the_root_of_its_trace(monkeypatch):
+    """With the real SDK: ai.execute has no parent, so Langfuse shows one
+    trace row for it instead of a stand-in root plus the span. Nothing is
+    sent: the host refuses connections and no span is flushed."""
+    from langfuse import Langfuse
 
-    trace = LangfuseTracer(BrokenClient()).start(
+    client = Langfuse(
+        public_key="pk-lf-root-span-test",
+        secret_key="sk-lf-root-span-test",
+        host="http://127.0.0.1:9",
+    )
+    # The trace URL needs the project id, which the SDK fetches once.
+    monkeypatch.setattr(client, "_get_project_id", lambda: "project-1")
+    trace = LangfuseTracer(client).start(
+        request_id="req-root",
+        product_id="edufurther_platform",
+        feature_id="profile",
+        task="bio_draft",
+        policy_version="v1",
+    )
+    otel_span = trace.span._otel_span
+    assert otel_span.parent is None
+    assert trace.trace_id == format(otel_span.get_span_context().trace_id, "032x")
+    assert trace.reference is not None and trace.reference.endswith(trace.trace_id)
+    # The model call hangs under it, so the trace is one tree.
+    generation = trace.start_generation("anthropic/x", 1).generation
+    assert generation._otel_span.parent.span_id == otel_span.get_span_context().span_id
+
+
+def test_langfuse_failure_does_not_raise():
+    trace = LangfuseTracer(FakeLangfuse(broken_spans=True)).start(
         request_id="req-1",
         product_id="scholarship_finder",
         feature_id="extract",
         task="scholarship_extraction",
         policy_version="v1",
     )
+    assert trace.reference is None and trace.trace_id is None
     trace.finish("completed")
 
 
@@ -951,18 +932,13 @@ def test_a_rejected_langfuse_prompt_sends_and_reports_the_code_copy(monkeypatch,
 def test_a_generation_is_linked_to_its_langfuse_prompt():
     from app.infra.observability import TraceHandle
 
-    class Span:
-        def start_observation(self, **kwargs):
-            self.kwargs = kwargs
-            return object()
-
-    span = Span()
+    span = FakeSpan()
     marker = object()
     TraceHandle(span=span).start_generation(
         "anthropic/x", 2, prompt=marker, prompt_version="bio_draft-v3", prompt_source="langfuse"
     )
-    assert span.kwargs["prompt"] is marker
-    assert span.kwargs["metadata"] == {
+    assert span.generation.kwargs["prompt"] is marker
+    assert span.generation.kwargs["metadata"] == {
         "attempt": 2,
         "prompt_version": "bio_draft-v3",
         "prompt_source": "langfuse",

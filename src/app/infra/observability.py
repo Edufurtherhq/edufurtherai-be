@@ -132,9 +132,11 @@ class LangfuseTracer:
         if self.client is None:
             return TraceHandle()
         try:
-            trace_id = self.client.create_trace_id(seed=request_id)
+            # No trace_context: given a trace id alone, the SDK invents a parent
+            # span that is never sent, and Langfuse then shows a stand-in root
+            # beside ai.execute. A true root span keeps one row per request;
+            # the request id stays findable in the metadata.
             span = self.client.start_span(
-                trace_context={"trace_id": trace_id},
                 name="ai.execute",
                 metadata={
                     "request_id": request_id,
@@ -145,6 +147,7 @@ class LangfuseTracer:
                 },
                 version=policy_version,
             )
+            trace_id = span.trace_id
             reference = self.client.get_trace_url(trace_id=trace_id)
             return TraceHandle(reference=reference, span=span, trace_id=trace_id)
         except Exception:
