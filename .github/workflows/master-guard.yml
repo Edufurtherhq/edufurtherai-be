@@ -1,0 +1,83 @@
+name: Master guard
+
+# Adapted 2026-12-21 from the EduFurther core backend's main-guard.yml.
+#
+# Fails when a commit reaches `master` without an associated pull request.
+#
+# BLIND SPOT, STATED PLAINLY: this prevents nothing. The commit is already on
+# `master` by the time this job runs. It turns a silent bypass into a red check
+# and a notification, and that is all it does. Prevention needs a server-side
+# rule (a GitHub ruleset on `master` and `development`). This repository is
+# public, so rulesets are available; turning one on is the owner's call
+# (CLAUDE.md, "Review and merge").
+#
+# The only exemption is a commit with no parents: the repository's root commit
+# predates any pull request. Deliberately narrow, so the check can still fail.
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+  # Reading the pull requests associated with a commit.
+  pull-requests: read
+
+concurrency:
+  group: master-guard-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  pull-request-origin:
+    name: Commit arrived via pull request
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the pushed commit against its pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          parents="$(gh api "repos/$REPO/commits/$SHA" --jq '.parents | length')"
+          if [ "$parents" -eq 0 ]; then
+            echo "Root commit $SHA has no parents and predates any pull request. Exempt."
+            exit 0
+          fi
+
+          # Retry only before reporting a violation, never to turn a failure into a
+          # pass. The association is created by the merge itself, but this job is
+          # triggered by the same event, so a first call can race it. Three tries
+          # over ~20s is enough for that race and far short of hiding a real bypass.
+          for attempt in 1 2 3; do
+            count="$(gh api "repos/$REPO/commits/$SHA/pulls" --jq 'length')"
+            if [ "$count" -gt 0 ]; then
+              gh api "repos/$REPO/commits/$SHA/pulls" \
+                --jq '.[] | "Arrived via pull request #\(.number): \(.title)"'
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "No pull request associated yet (attempt $attempt/3); retrying in 10s."
+              sleep 10
+            fi
+          done
+
+          author="$(gh api "repos/$REPO/commits/$SHA" --jq '.commit.author.name')"
+          subject="$(gh api "repos/$REPO/commits/$SHA" --jq '.commit.message | split("\n")[0]')"
+
+          echo "::error title=Direct push to master::$SHA by $author reached master without a pull request."
+          {
+            echo "### Direct push to \`master\`"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Author | $author |"
+            echo "| Subject | $subject |"
+            echo
+            echo "This commit is **already on \`master\`** — this check reports it, it did not stop it."
+            echo "Review it, and revert if it was not intended."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          exit 1
